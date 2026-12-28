@@ -66,7 +66,7 @@ class NativeSuiteTests(unittest.TestCase):
         for checkout in checkouts:
             self.assertIn("persist-credentials: false", checkout)
 
-    def test_packages_run_after_merge_or_manual_dispatch_not_for_prs(self):
+    def test_packages_run_on_main_or_preview_push_or_manual_dispatch_not_for_prs(self):
         root = Path(__file__).resolve().parents[2]
         workflow = (root / ".github/workflows/preview-packages.yml").read_text(encoding="utf-8")
         events = workflow.split("\non:\n", 1)[1].split("\nconcurrency:", 1)[0]
@@ -74,7 +74,7 @@ class NativeSuiteTests(unittest.TestCase):
         self.assertEqual(triggers, {"push", "workflow_dispatch"})
         push = re.search(r"^  push:(.*?)(?=^  [a-z_]+:|\Z)", events, re.M | re.S)
         self.assertIsNotNone(push)
-        self.assertIn("branches: [main]", push.group(1))
+        self.assertIn("branches: [main, preview]", push.group(1))
         self.assertIn("paths:", push.group(1))
         self.assertIn("preview_macos_matrix(os.environ['GITHUB_EVENT_NAME'])", workflow)
         self.assertIn("include: ${{ fromJSON(needs.prepare.outputs.macos_matrix) }}", workflow)

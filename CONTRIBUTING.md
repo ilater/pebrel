@@ -178,7 +178,7 @@ platforms on its own commit, including both macOS release-profile checks. The
 authoritative selector is [`scripts/ci_plan.py`](scripts/ci_plan.py).
 New commits cancel obsolete PR runs. Pull requests run tests and
 compile checks without building distribution packages. Package validation runs
-after matching changes reach `main`, or by explicit manual dispatch. Automatic
+after matching changes reach `main` or `preview`, or by explicit manual dispatch. Automatic
 Preview checks validate the development asset set without an Intel DMG and cannot
 publish. Manual Preview packaging retains both Mac architectures and all release
 evidence. A package job does not replace the native test suite. These triggers do not configure

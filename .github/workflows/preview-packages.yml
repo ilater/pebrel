@@ -4,9 +4,9 @@ run-name: >-
   Cross-platform Preview (${{ inputs.preview_id || format('run-{0}', github.run_number) }})
 
 on:
-  # Pull requests use Full native tests; packages are built after merge or on request.
+  # Pull requests use Full native tests; packages are built on main/preview or on request.
   push:
-    branches: [main]
+    branches: [main, preview]
     # Native tests cover every PR; package only when package inputs change.
     paths:
       - "**/Cargo.toml"

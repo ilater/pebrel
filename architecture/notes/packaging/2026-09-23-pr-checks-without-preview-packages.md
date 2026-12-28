@@ -5,6 +5,10 @@
 Accepted by the maintainer on 2026-09-23: pull requests run tests and compile
 checks; distribution packages are built after merge or on explicit request.
 
+Superseded by [2026-12-25-preview-branch-automatic-packages.md](2026-12-25-preview-branch-automatic-packages.md)
+for the `main`-only automatic push scope; PR exclusion and manual publication
+rules remain in force.
+
 ## Context
 
 Preview packaging subscribed to pull requests that changed package inputs.
