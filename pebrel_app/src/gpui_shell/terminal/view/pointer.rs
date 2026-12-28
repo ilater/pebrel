@@ -317,7 +317,9 @@ impl TerminalView {
         if let Some(bytes) =
             mouse_protocol::report(term.mode(), point, mouse_protocol::MOTION_ONLY, true, mods)
         {
-            self.write_bytes(bytes);
+            if !self.ssh_failed() {
+                session.notifier.notify_mouse_motion(bytes, generation, false);
+            }
             self.last_report_point = Some(point);
         }
     }
@@ -866,6 +868,13 @@ impl TerminalView {
             return true;
         }
         let position = window.mouse_position();
+        // A diagonal drag into the sidebar or a neighbouring split is not a
+        // request to scroll beyond this terminal's top or bottom edge.
+        if position.x < self.origin.x
+            || position.x >= self.origin.x + self.cell_width * self.cols as f32
+        {
+            return true;
+        }
         let lines = self.selection_scroll_lines_at(position.y.as_f32());
         if lines == 0 {
             return true;
@@ -1054,9 +1063,12 @@ impl TerminalView {
             };
             if let Some(bytes) = mouse_protocol::report(&mode, point, code, true, mods) {
                 // Preserve every report, but wake the transport once per wheel event.
-                session.notifier.notify(bytes.repeat(lines.unsigned_abs() as usize));
+                session.notifier.notify_mouse_report(
+                    bytes,
+                    term.mouse_input_generation(),
+                    lines.unsigned_abs() as usize,
+                );
             }
-            cx.notify();
             return;
         }
         if mode.contains(TermMode::ALT_SCREEN) && mode.contains(TermMode::ALTERNATE_SCROLL) {
@@ -1083,7 +1095,6 @@ impl TerminalView {
                     mode,
                 );
                 session.notifier.notify(bytes);
-                cx.notify();
                 return;
             }
             // 备用屏（less/vim）：滚轮翻译成方向键。
@@ -1110,8 +1121,10 @@ impl TerminalView {
             if !self.native_results.scroll_to(target, &mut term) {
                 term.scroll_display(Scroll::Delta(lines));
             }
+            // Forwarded reports and keys leave the viewport unchanged. PTY output
+            // schedules their redraw, while local scrolling needs one immediately.
+            cx.notify();
         }
-        cx.notify();
     }
 }
 
