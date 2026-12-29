@@ -218,7 +218,8 @@
         "backup": "backup cloud sync export restore webdav s3 sftp 123 nextcloud synology nas r2 minio snapshots",
         "agents": "agents agent hook hooks claude codex opencode cursor kimi pi omp copilot grok",
         "mobile": "mobile phone android ios remote pairing qr lan relay",
-        "plugins": "plugins plugin extension extensions luau install grant generate"
+        "plugins": "plugins plugin extension extensions luau install grant generate",
+        "sync": "sync gist github webdav credentials encryption"
       }
     },
     "opacity": {
@@ -275,6 +276,26 @@
       "speed": "Scrolling speed",
       "speed_description": "Mouse wheel multiplier. Takes effect immediately; trackpad scrolling is unchanged."
     },
+    "sync": {
+      "title": "Sync",
+      "intro": "Encrypted settings sync over WebDAV or GitHub Gist.",
+      "backend": "Backend",
+      "webdav_url": "WebDAV URL",
+      "passphrase": "Sync passphrase",
+      "gist_token": "GitHub Token",
+      "gist_id": "Gist ID",
+      "secrets_passphrase": "Credential passphrase",
+      "public_gist": "Public Gist",
+      "sync_credentials": "Sync SSH credentials and API keys",
+      "auto_pull": "Pull on startup",
+      "push": "Push",
+      "pull": "Pull",
+      "check": "Check result",
+      "credential_saved": "Saved to the credential manager",
+      "in_sync": "In sync",
+      "pending": "Unsynced local changes",
+      "no_gist": "No Gist yet"
+    },
     "sidebar": {
       "application": "Application",
       "appearance": "Appearance",
@@ -287,7 +308,8 @@
       "advanced": "Advanced",
       "backup": "Backup",
       "agents": "Agents",
-      "plugins": "Plugins"
+      "plugins": "Plugins",
+      "sync": "Sync"
     },
     "notifications": {
       "duration": "Notification duration",

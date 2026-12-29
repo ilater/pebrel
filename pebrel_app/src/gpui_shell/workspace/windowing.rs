@@ -145,10 +145,10 @@ pub(super) enum WindowRole {
 }
 
 #[derive(Clone)]
-struct WindowEntry {
+pub(super) struct WindowEntry {
     runtime_window_id: u64,
     handle: AnyWindowHandle,
-    workspace: WeakEntity<NebulaWorkspace>,
+    pub(super) workspace: WeakEntity<NebulaWorkspace>,
     last_activated: u64,
     native_hwnd: isize,
     role: WindowRole,
@@ -578,7 +578,7 @@ fn prune_entries(cx: &mut App) {
     }
 }
 
-fn entries_by_mru(cx: &mut App) -> Vec<WindowEntry> {
+pub(super) fn entries_by_mru(cx: &mut App) -> Vec<WindowEntry> {
     prune_entries(cx);
     let active = cx.active_window();
     let mut entries = cx
@@ -878,6 +878,7 @@ pub(crate) fn dispatch_shell_events(events: Vec<GpuiShellEvent>, cx: &mut App) {
                     }
                 }
             },
+            GpuiShellEvent::SyncPulled => super::settings_navigation::reload_all_after_sync(cx),
         }
     }
     publish_runtime_snapshot(cx);

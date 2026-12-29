@@ -803,6 +803,7 @@ impl SettingsPane {
             font_picker_cjk_bounds: None,
             backup_selection: backup_remote.selection,
             backup_ui: backup::BackupUiState::default(),
+            sync_ui: sync_page::SyncUiState::new(window, cx),
             backup_pass_input: cx.new(|cx| {
                 InputState::new(window, cx)
                     .masked(true)

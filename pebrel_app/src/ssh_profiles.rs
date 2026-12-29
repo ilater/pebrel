@@ -178,6 +178,11 @@ impl SshProfiles {
         Ok(())
     }
 
+    /// Read-only view for credential sync and diagnostics.
+    pub fn profiles(&self) -> &[SshProfileAuth] {
+        &self.profiles
+    }
+
     pub fn for_destination(&self, destination: &str) -> SshProfileAuth {
         self.profiles
             .iter()

@@ -75,6 +75,7 @@ mod shell_picker;
 #[cfg(all(test, feature = "gpui-test-support"))]
 mod shell_picker_tests;
 mod status;
+mod sync_page;
 mod theme_advanced;
 mod theme_community;
 mod theme_community_view;
@@ -263,6 +264,8 @@ pub struct SettingsPane {
     /// 导出/恢复/推送进行中（按钮禁用 + 忽略过期完成回调）。
     backup_busy: bool,
     backup_seq: u64,
+    /// WebDAV / GitHub Gist 同步设置与只读结果检查。
+    pub(super) sync_ui: sync_page::SyncUiState,
     /// 远端同步配置（`nebula_backup.txt` 共享权威）。
     backup_remote: crate::backup_remote::BackupRemoteConfig,
     /// 非密文槽位输入（容量按最多槽位的协议 S3 = 4）。
@@ -1641,6 +1644,7 @@ impl SettingsPane {
             10 => self.section_agents(window, cx),
             MOBILE_SECTION => self.section_mobile(window, cx),
             PLUGINS_SECTION => self.section_plugins(window, cx),
+            SYNC_SECTION => self.section_sync(window, cx),
             _ => self.section_backup(window, cx),
         }
         .into_any_element()
@@ -1782,7 +1786,7 @@ impl Render for SettingsPane {
                                                     .pt(px(design::CONTENT_PAD_TOP))
                                                     .pb(px(design::CONTENT_PAD_BOTTOM))
                                             })
-                                            .when(matches!(self.active_section, 4 | 9 | 10 | MOBILE_SECTION | PLUGINS_SECTION), |content| {
+                                            .when(matches!(self.active_section, 4 | 9 | 10 | MOBILE_SECTION | PLUGINS_SECTION | SYNC_SECTION), |content| {
                                                 content.items_center()
                                             })
                                             .when(application_page, |content| content.max_w(px(960.0)))

@@ -25,13 +25,14 @@ const SALT_LEN: usize = 16;
 const NONCE_LEN: usize = 12;
 
 /// 同步的历史行数上限：约 200 KB 明文，符合「不大的东西才同步」。
-const HISTORY_SYNC_CAP: usize = 2000;
+pub(crate) const HISTORY_SYNC_CAP: usize = 2000;
 
 /// 入集的 `nebula_settings.txt` 键（spec 003「同步集」）。SSH 三张表
 /// 应用户要求入集（2026-07-28）——那是地址簿，不是凭据。用户裁定的
 /// 排除项：自定义字体（本地文件，目标机器多半没有）、shell 与
 /// startup_directory（机器相关）、background_image（本地路径）。
-const SYNC_KEYS: &[&str] = &[
+/// `sync_log` 共用同一份白名单，避免第二套权威清单。
+pub(crate) const SYNC_KEYS: &[&str] = &[
     "language",
     "theme",
     "app_icon",
@@ -66,11 +67,11 @@ const SYNC_KEYS: &[&str] = &[
 
 /// 逗号列表语义的键：合并时求并集而不是整包覆盖——两台机器各自保存
 /// 的 SSH 主机都要活下来（与键位的 combo 并集同一条设计裁定）。
-const LIST_KEYS: &[&str] = &["pinned_hosts", "saved_hosts", "hidden_hosts"];
+pub(crate) const LIST_KEYS: &[&str] = &["pinned_hosts", "saved_hosts", "hidden_hosts"];
 
 /// 客户端弱口令黑名单（硬拒绝，用户裁定 2026-07-28）。E2E 的强度短板
 /// 在口令；123456 这类口令让加密形同虚设，宁可拒绝同步也不给虚假安全感。
-const WEAK_PASSPHRASES: &[&str] = &[
+pub(crate) const WEAK_PASSPHRASES: &[&str] = &[
     "123456",
     "1234567",
     "12345678",
@@ -139,13 +140,28 @@ pub fn config_path() -> PathBuf {
     crate::display::nebula_data_dir().join(CONFIG_FILE)
 }
 
+/// 同步后端：同一时间只启用一个（决策记录 `2026-12-28-gist-op-log-sync.md`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SyncBackend {
+    #[default]
+    WebDav,
+    Gist,
+}
+
 /// `nebula_sync.txt` 的解析结果；文件缺失 = 未配置 = 两个动作都提示引导。
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SyncConfig {
+    pub backend: SyncBackend,
     pub url: String,
     pub username: String,
     pub allow_http: bool,
     pub auto_pull: bool,
+    /// Gist 仓库 id；空串表示首次推送时创建并写回配置。
+    pub gist_id: String,
+    /// Gist 可见性：允许公开（用户裁定 2026-12-28），内容始终端到端加密。
+    pub gist_public: bool,
+    /// 是否同步凭据密文包（独立口令 `PEBREL_GIST_SECRET_PASSPHRASE`）。
+    pub gist_secrets: bool,
 }
 
 impl SyncConfig {
@@ -153,16 +169,25 @@ impl SyncConfig {
         Self::parse(&std::fs::read_to_string(config_path()).unwrap_or_default())
     }
 
-    fn parse(text: &str) -> Self {
+    pub(crate) fn parse(text: &str) -> Self {
         let mut cfg = Self::default();
         for line in text.lines() {
             let Some((key, value)) = line.split_once('=') else { continue };
             let value = value.trim();
             match key.trim() {
+                "backend" => {
+                    cfg.backend = match value {
+                        "gist" => SyncBackend::Gist,
+                        _ => SyncBackend::WebDav,
+                    };
+                },
                 "url" => cfg.url = value.to_owned(),
                 "username" => cfg.username = value.to_owned(),
                 "allow_http" => cfg.allow_http = matches!(value, "1" | "true" | "on"),
                 "auto_pull" => cfg.auto_pull = matches!(value, "1" | "true" | "on"),
+                "gist_id" => cfg.gist_id = value.to_owned(),
+                "gist_public" => cfg.gist_public = matches!(value, "1" | "true" | "on"),
+                "gist_secrets" => cfg.gist_secrets = matches!(value, "1" | "true" | "on"),
                 _ => {},
             }
         }
@@ -176,12 +201,19 @@ impl SyncConfig {
     /// 写回 `nebula_sync.txt`（设置页保存路径）。逐键重写但保留
     /// `allow_http`——那是手写豁免开关，UI 故意不给入口。
     pub fn save(&self) -> Result<(), String> {
+        let backend = match self.backend {
+            SyncBackend::WebDav => "webdav",
+            SyncBackend::Gist => "gist",
+        };
         let text = format!(
-            "url={}\nusername={}\nallow_http={}\nauto_pull={}\n",
+            "backend={backend}\nurl={}\nusername={}\nallow_http={}\nauto_pull={}\ngist_id={}\ngist_public={}\ngist_secrets={}\n",
             self.url.trim(),
             self.username.trim(),
             self.allow_http as u8,
             self.auto_pull as u8,
+            self.gist_id.trim(),
+            self.gist_public as u8,
+            self.gist_secrets as u8,
         );
         std::fs::write(config_path(), text).map_err(|err| format!("写入同步配置失败：{err}"))
     }
@@ -356,13 +388,13 @@ pub struct SyncPayload {
     pub history: Vec<String>,
 }
 
-fn device_name() -> String {
+pub(crate) fn device_name() -> String {
     std::env::var("COMPUTERNAME")
         .or_else(|_| std::env::var("HOSTNAME"))
         .unwrap_or_else(|_| "unknown".into())
 }
 
-fn now_unix() -> u64 {
+pub(crate) fn now_unix() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
@@ -513,8 +545,13 @@ fn settings_file_path() -> PathBuf {
     pebrel_settings::settings_path()
 }
 
+#[cfg(test)]
 fn history_file_path(file_name: &str) -> PathBuf {
     crate::display::nebula_data_dir().join(file_name)
+}
+
+fn history_file_path_in(data_dir: &std::path::Path, file_name: &str) -> PathBuf {
+    data_dir.join(file_name)
 }
 
 fn read_local_text(path: &std::path::Path) -> Result<String, String> {
@@ -539,10 +576,17 @@ fn read_settings_snapshot(path: &std::path::Path) -> Result<(String, u64), Strin
     Ok((text, modified.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()))
 }
 
+#[cfg(test)]
 fn read_history_files() -> Result<Vec<(&'static str, String)>, String> {
+    read_history_files_in(&crate::display::nebula_data_dir())
+}
+
+fn read_history_files_in(
+    data_dir: &std::path::Path,
+) -> Result<Vec<(&'static str, String)>, String> {
     crate::nebula_history::history_file_names()
         .into_iter()
-        .map(|name| Ok((name, read_local_text(&history_file_path(name))?)))
+        .map(|name| Ok((name, read_local_text(&history_file_path_in(data_dir, name))?)))
         .collect()
 }
 
@@ -571,7 +615,11 @@ fn history_with_imports(current: &str, incoming: Vec<&str>) -> Option<String> {
     Some(text)
 }
 
-fn write_history(files: &[(&str, String)], lines: &[String]) -> Result<bool, String> {
+fn write_history_in(
+    data_dir: &std::path::Path,
+    files: &[(&str, String)],
+    lines: &[String],
+) -> Result<bool, String> {
     let mut categories: HashMap<&'static str, Vec<&str>> = HashMap::new();
     for line in lines {
         let Some(file_name) = crate::nebula_history::record_category_file(line) else { continue };
@@ -581,7 +629,7 @@ fn write_history(files: &[(&str, String)], lines: &[String]) -> Result<bool, Str
     for (name, current) in files {
         let Some(incoming) = categories.remove(*name) else { continue };
         let Some(text) = history_with_imports(current, incoming) else { continue };
-        let path = history_file_path(name);
+        let path = history_file_path_in(data_dir, name);
         if read_local_text(&path)? != *current {
             return Err("同步期间本地历史已更改，请重试".into());
         }
@@ -676,14 +724,27 @@ fn preflight() -> Result<(SyncConfig, String, String), String> {
 }
 
 /// 一次同步动作的结果；`history_changed` 提示 event 层热加载历史。
+#[derive(Debug)]
 pub struct SyncOutcome {
     pub message: String,
     pub history_changed: bool,
 }
 
 fn local_payload() -> Result<(SyncPayload, String), String> {
-    let (text, modified) = read_settings_snapshot(&settings_file_path())?;
-    let payload = payload_from_settings_text(&text, modified, history_tail(&read_history_files()?));
+    local_payload_at(&settings_file_path(), &crate::display::nebula_data_dir())
+}
+
+/// Path-parameterized snapshot used by Gist sync and its tests.
+pub(crate) fn local_payload_at(
+    settings_path: &std::path::Path,
+    data_dir: &std::path::Path,
+) -> Result<(SyncPayload, String), String> {
+    let (text, modified) = read_settings_snapshot(settings_path)?;
+    let payload = payload_from_settings_text(
+        &text,
+        modified,
+        history_tail(&read_history_files_in(data_dir)?),
+    );
     Ok((payload, text))
 }
 
@@ -693,27 +754,52 @@ fn apply_local(
     current_text: &str,
     current_history: &[String],
 ) -> Result<bool, String> {
+    apply_local_at(
+        &crate::display::nebula_data_dir(),
+        &settings_file_path(),
+        merged,
+        current_text,
+        current_history,
+    )
+}
+
+/// Path-parameterized writeback shared by WebDAV and Gist sync.
+pub(crate) fn apply_local_at(
+    data_dir: &std::path::Path,
+    settings_path: &std::path::Path,
+    merged: &SyncPayload,
+    current_text: &str,
+    current_history: &[String],
+) -> Result<bool, String> {
     // 先核对合并依据，避免把网络等待期间的新命令删掉或把已清空的历史写回。
-    let files = read_history_files()?;
+    let files = read_history_files_in(data_dir)?;
     if history_tail(&files) != current_history {
         return Err("同步期间本地历史已更改，请重试".into());
     }
-    let path = settings_file_path();
-    if read_local_text(&path)? != current_text {
+    if read_local_text(settings_path)? != current_text {
         return Err("同步期间本地设置已更改，请重试".into());
     }
     let new_text = apply_to_settings_text(merged, current_text);
     if new_text != current_text {
-        std::fs::write(path, new_text).map_err(|err| format!("写入设置失败：{err}"))?;
+        std::fs::write(settings_path, new_text).map_err(|err| format!("写入设置失败：{err}"))?;
     }
     if merged.history != current_history {
-        return write_history(&files, &merged.history);
+        return write_history_in(data_dir, &files, &merged.history);
     }
     Ok(false)
 }
 
-/// 推送：本地 → 远端（412 时先合并再重试一次）。阻塞，跑在后台线程。
+/// 推送：本地 → 远端。按配置的后端分派；Gist 后端见 `sync_gist`。
 pub fn push() -> Result<SyncOutcome, String> {
+    let cfg = SyncConfig::load();
+    match cfg.backend {
+        SyncBackend::WebDav => push_webdav(),
+        SyncBackend::Gist => crate::sync_gist::push(&cfg),
+    }
+}
+
+/// 推送（WebDAV）：本地 → 远端（412 时先合并再重试一次）。阻塞，跑在后台线程。
+fn push_webdav() -> Result<SyncOutcome, String> {
     let (cfg, password, passphrase) = preflight()?;
     let (mut local, text) = local_payload()?;
     let remote = fetch_remote(&cfg, &password, &passphrase)?;
@@ -765,6 +851,15 @@ pub fn push() -> Result<SyncOutcome, String> {
 /// 拉取：远端 → 本地。settings 写回后由 mtime 监视自动生效；历史变化
 /// 由调用方（event 层）热加载。
 pub fn pull() -> Result<SyncOutcome, String> {
+    let cfg = SyncConfig::load();
+    match cfg.backend {
+        SyncBackend::WebDav => pull_webdav(),
+        SyncBackend::Gist => crate::sync_gist::pull(&cfg),
+    }
+}
+
+/// 拉取（WebDAV）：远端 → 本地。
+fn pull_webdav() -> Result<SyncOutcome, String> {
     let (cfg, password, passphrase) = preflight()?;
     let remote = fetch_remote(&cfg, &password, &passphrase)?;
     let Some(remote_payload) = remote.payload else {
@@ -797,7 +892,17 @@ pub fn pull() -> Result<SyncOutcome, String> {
 /// 同步的用户在这里一次文件读后就此打住——加密代码永不执行。
 pub fn auto_pull_enabled() -> bool {
     let cfg = SyncConfig::load();
-    cfg.configured() && cfg.auto_pull && webdav_password().is_some() && sync_passphrase().is_some()
+    match cfg.backend {
+        SyncBackend::WebDav => {
+            cfg.configured()
+                && cfg.auto_pull
+                && webdav_password().is_some()
+                && sync_passphrase().is_some()
+        },
+        SyncBackend::Gist => {
+            cfg.auto_pull && !cfg.gist_id.is_empty() && crate::sync_gist::credentials_ready(&cfg)
+        },
+    }
 }
 
 pub fn warn_result<T>(result: &Result<T, String>) {

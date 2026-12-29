@@ -24,6 +24,16 @@ fn sidebar_state(
     }
 }
 
+/// Reload every open workspace after a background sync updated local files.
+pub(super) fn reload_all_after_sync(cx: &mut App) {
+    for workspace in super::windowing::entries_by_mru(cx)
+        .into_iter()
+        .filter_map(|entry| entry.workspace.upgrade())
+    {
+        workspace.update(cx, |workspace, cx| workspace.reload_after_sync(cx));
+    }
+}
+
 impl NebulaWorkspace {
     /// 热应用设置页变更，并把 SSH 连接请求转为新标签。
     pub(super) fn on_settings_event(
@@ -62,6 +72,14 @@ impl NebulaWorkspace {
                 }
             },
         }
+    }
+
+    /// Startup auto-pull finished in the background: reload runtime settings
+    /// and keybindings on every workspace. History files are read lazily.
+    pub(super) fn reload_after_sync(&mut self, cx: &mut Context<Self>) {
+        crate::prompt_suggestions::service::invalidate_config();
+        self.apply_runtime_settings(cx);
+        self.apply_custom_keybinds(cx);
     }
 
     /// Open Settings as a window-level page while preserving the active tab.

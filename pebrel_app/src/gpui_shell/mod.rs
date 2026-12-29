@@ -83,6 +83,7 @@ pub(crate) enum GpuiShellEvent {
     SshPrompt(std::sync::Arc<crate::ssh_prompt::Prompt>),
     OpenDirectories(Vec<String>),
     ElevatedLaunch(std::sync::Arc<crate::platform::elevation::handover::Dispatch>),
+    SyncPulled,
 }
 
 /// 在当前线程启动 GPUI 运行时并打开主窗口，阻塞直至 UI 退出。
@@ -113,6 +114,7 @@ pub fn run_shell(
     // reads its first RuntimeSettings snapshot.
     let startup_window = config::source::initialize(config_file.clone());
     let (shell_tx, shell_rx) = std::sync::mpsc::channel();
+    let sync_tx = shell_tx.clone();
     let _elevated_handover = if !instance::explicitly_requested()
         && crate::platform::elevation::is_elevated().is_ok_and(|value| value)
     {
@@ -184,6 +186,18 @@ pub fn run_shell(
         move |request| sender.send(GpuiShellEvent::SshPrompt(request)).is_ok()
     });
     crate::update_check::spawn_gpui_once(shell_tx.clone());
+    let _ = std::thread::Builder::new().name("pebrel-sync-startup".into()).spawn(move || {
+        if !crate::sync::auto_pull_enabled() {
+            return;
+        }
+        match crate::sync::pull() {
+            Ok(outcome) => {
+                log::info!("startup sync: {}", outcome.message);
+                let _ = sync_tx.send(GpuiShellEvent::SyncPulled);
+            },
+            Err(error) => log::warn!("sync: {error}"),
+        }
+    });
     let runtime_hub = crate::runtime_api::RuntimeHub::new();
     crate::tray::init_gpui({
         let tx = shell_tx.clone();

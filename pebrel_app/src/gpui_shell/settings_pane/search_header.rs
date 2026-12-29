@@ -271,7 +271,10 @@ mod tests {
         assert_eq!(matching_sections("字体", zh), vec![1]);
         assert_eq!(matching_sections("quick terminal", en), vec![7]);
         assert_eq!(matching_sections("clod backup", en), vec![9]);
-        assert_eq!(matching_sections("webdav", en), vec![9]);
+        assert_eq!(matching_sections("webdav", en), vec![9, SYNC_SECTION]);
+        assert_eq!(matching_sections("gist", en), vec![SYNC_SECTION]);
+        assert!(matching_sections("同步", zh).contains(&SYNC_SECTION));
+        assert!(matching_sections("gist", zh).contains(&SYNC_SECTION));
         assert_eq!(matching_sections("123", zh), vec![9]);
         assert_eq!(matching_sections("手机", zh), vec![MOBILE_SECTION]);
         assert_eq!(matching_sections("pairing", en), vec![MOBILE_SECTION]);
