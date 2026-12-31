@@ -14,6 +14,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
@@ -183,23 +184,12 @@ pub(crate) fn credentials_ready(cfg: &SyncConfig) -> bool {
     true
 }
 
-/// Local availability of the three Gist credentials (environment or OS store).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct GistSecretStatus {
-    pub token: bool,
-    pub passphrase: bool,
-    pub secrets_passphrase: bool,
-}
+static GIST_SYNC_LOCK: Mutex<()> = Mutex::new(());
 
-/// Snapshot of the last successful push/pull (`pebrel_gist_state.json`).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct GistSavedState {
-    pub device_id: String,
-    pub generation: u64,
-    pub last_digest: String,
-    pub last_entries: usize,
-    pub last_devices: usize,
-    pub last_secrets_digest: String,
+/// Serialize Gist operations across startup auto-pull, settings actions and
+/// multiple windows so local log/state files cannot lose each other's writes.
+fn acquire_sync_lock() -> Result<MutexGuard<'static, ()>, String> {
+    GIST_SYNC_LOCK.try_lock().map_err(|_| "另一个 Gist 同步操作正在进行，请稍后再试".to_owned())
 }
 
 /// Result of a read-only inspection of local and remote Gist sync state.
@@ -213,6 +203,8 @@ pub struct GistInspection {
     pub remote_digest: Option<String>,
     pub in_sync: bool,
     pub local_pending: bool,
+    pub local_secrets_pending: Option<bool>,
+    pub remote_secrets_pending: Option<bool>,
     pub secrets_digest: Option<String>,
     pub has_remote_secrets: bool,
 }
@@ -233,6 +225,12 @@ impl GistInspection {
         if self.local_pending {
             let _ = write!(text, " local_pending=true");
         }
+        if let Some(pending) = self.local_secrets_pending {
+            let _ = write!(text, " local_secrets_pending={pending}");
+        }
+        if let Some(pending) = self.remote_secrets_pending {
+            let _ = write!(text, " remote_secrets_pending={pending}");
+        }
         if let Some(digest) = &self.remote_digest {
             let _ = write!(text, " remote_digest={digest}");
         }
@@ -241,10 +239,6 @@ impl GistInspection {
         }
         text
     }
-}
-
-fn secret_present(env: &str, target: &str) -> bool {
-    load_secret(&PlatformCredentials, env, target).ok().flatten().is_some()
 }
 
 fn save_secret(target: &str, what: &str, value: &str) -> Result<(), String> {
@@ -259,15 +253,6 @@ fn save_secret(target: &str, what: &str, value: &str) -> Result<(), String> {
         return Err(format!("{what}过长"));
     }
     PlatformCredentials.store(target, trimmed.as_bytes())
-}
-
-/// Which Gist credentials are currently available.
-pub fn secret_status() -> GistSecretStatus {
-    GistSecretStatus {
-        token: secret_present(TOKEN_ENV, TOKEN_TARGET),
-        passphrase: secret_present(PASSPHRASE_ENV, PASSPHRASE_TARGET),
-        secrets_passphrase: secret_present(SECRETS_PASSPHRASE_ENV, SECRETS_PASSPHRASE_TARGET),
-    }
 }
 
 /// Store the GitHub token in the OS credential manager.
@@ -291,23 +276,10 @@ pub fn store_secrets_passphrase(passphrase: &str) -> Result<(), String> {
     save_secret(SECRETS_PASSPHRASE_TARGET, "凭据同步口令", passphrase)
 }
 
-/// Last successful sync summary persisted locally.
-pub fn saved_state() -> GistSavedState {
-    LocalState::load(&crate::display::nebula_data_dir())
-        .map(|state| GistSavedState {
-            device_id: state.device_id,
-            generation: state.generation,
-            last_digest: state.last_digest,
-            last_entries: state.last_entries,
-            last_devices: state.last_devices,
-            last_secrets_digest: state.last_secrets_digest,
-        })
-        .unwrap_or_default()
-}
-
 /// Read-only verification of the local log and, when a Gist id is set, the
 /// remote log. No local files, credentials or remote state are modified.
 pub fn inspect(cfg: &SyncConfig) -> Result<GistInspection, String> {
+    let _guard = acquire_sync_lock()?;
     let data_dir = crate::display::nebula_data_dir();
     let local_log = load_local_log(&data_dir)?;
     let mut inspection = inspect_local(&data_dir, &local_log)?;
@@ -332,6 +304,8 @@ fn inspect_local(data_dir: &Path, local_log: &Log) -> Result<GistInspection, Str
         remote_digest: None,
         in_sync: false,
         local_pending,
+        local_secrets_pending: None,
+        remote_secrets_pending: None,
         secrets_digest: None,
         has_remote_secrets: false,
     })
@@ -362,10 +336,46 @@ fn inspect_remote(
         &ctx.passphrase,
         cfg.gist_secrets.then_some(ctx.secrets_passphrase.as_deref()).flatten(),
     )?;
+    let has_remote_secrets = remote.secrets_present;
     let remote_log = if remote.placeholder_only { Log::default() } else { remote.log };
     let remote_check = remote_log.inspect()?;
     let (merged, merged_check) = local_log.merge(&remote_log)?;
+
+    let mut local_secrets_pending = None;
+    let mut remote_secrets_pending = None;
+    if cfg.gist_secrets && ctx.secrets_passphrase.is_some() {
+        let state = LocalState::load(ctx.data_dir.as_path())?;
+        let baseline_key = BaselineKey::load_or_create(ctx.credentials)?;
+        let mut local_bundle = sync_credentials::collect(ctx.credentials, ctx.data_dir.as_path())?;
+        let known = remote
+            .secrets
+            .iter()
+            .flat_map(|bundle| bundle.entries.keys())
+            .chain(state.secrets_base.iter().flat_map(|base| base.entries.keys()))
+            .cloned();
+        sync_credentials::augment_local(&mut local_bundle, ctx.credentials, known)?;
+        let local_tags = SecretBaseline::capture(&local_bundle, &baseline_key)?;
+        let entries_pending =
+            state.secrets_base.as_ref().map(|base| &base.entries) != Some(&local_tags.entries);
+        let keys_pending = local_tags.key_files.keys().any(|fingerprint| {
+            state.secrets_base.as_ref().is_none_or(|base| !base.key_files.contains_key(fingerprint))
+        });
+        local_secrets_pending = Some(entries_pending || keys_pending);
+        let remote_digest = remote.secrets.as_ref().map(sync_credentials::bundle_digest);
+        remote_secrets_pending =
+            Some(match (&remote_digest, state.last_secrets_digest.is_empty()) {
+                (Some(digest), false) => digest != &state.last_secrets_digest,
+                (Some(_), true) => true,
+                (None, _) => state
+                    .secrets_base
+                    .as_ref()
+                    .is_some_and(|base| !base.entries.is_empty() || !base.key_files.is_empty()),
+            });
+    }
+
+    let secrets_ok = local_secrets_pending != Some(true) && remote_secrets_pending != Some(true);
     let in_sync = !inspection.local_pending
+        && secrets_ok
         && merged.entries.len() == remote_log.entries.len()
         && merged.entries.len() == local_log.entries.len();
     inspection.gist_id = gist_id.to_owned();
@@ -374,21 +384,90 @@ fn inspect_remote(
     inspection.merged = merged_check;
     inspection.remote_digest = Some(remote_log.replay().digest());
     inspection.in_sync = in_sync;
+    inspection.local_secrets_pending = local_secrets_pending;
+    inspection.remote_secrets_pending = remote_secrets_pending;
     inspection.secrets_digest = remote.secrets.as_ref().map(sync_credentials::bundle_digest);
-    inspection.has_remote_secrets = remote.secrets.is_some();
+    inspection.has_remote_secrets = has_remote_secrets;
     Ok(())
 }
 
 /// Push local state to the configured Gist (creating it on first use).
 pub(crate) fn push(cfg: &SyncConfig) -> Result<SyncOutcome, String> {
+    let _guard = acquire_sync_lock()?;
     let ctx = production_context(cfg)?;
     Ok(push_core(cfg, &ctx)?.outcome)
 }
 
 /// Pull remote state from the configured Gist into local files/credentials.
 pub(crate) fn pull(cfg: &SyncConfig) -> Result<SyncOutcome, String> {
+    let _guard = acquire_sync_lock()?;
     let ctx = production_context(cfg)?;
     Ok(pull_core(cfg, &ctx)?.outcome)
+}
+
+/// Remove the credential file from the current Gist and clear the local
+/// credential baseline. GitHub revision history may still retain old
+/// ciphertext, so this does not revoke the underlying credentials by itself.
+pub(crate) fn remove_remote_secrets(cfg: &SyncConfig) -> Result<String, String> {
+    let _guard = acquire_sync_lock()?;
+    let ctx = production_context(cfg)?;
+    remove_remote_secrets_core(cfg, &ctx)
+}
+
+fn remove_remote_secrets_core(cfg: &SyncConfig, ctx: &GistContext<'_>) -> Result<String, String> {
+    let gist_id = cfg.gist_id.trim();
+    if gist_id.is_empty() {
+        return Err("尚未创建 Gist".into());
+    }
+    let client = GistClient::new(&ctx.token, &ctx.api_base);
+    let raw = client
+        .get_gist(gist_id)?
+        .ok_or_else(|| format!("Gist {gist_id} 不存在或 Token 无权访问"))?;
+    let meta_file = raw.files.get(META_FILE);
+    let Some(meta_file) = meta_file else {
+        return Ok("远端还没有 Pebrel 同步数据，无需移除凭据".into());
+    };
+    if meta_file.truncated {
+        return Err("Gist 元数据文件被截断".into());
+    }
+    let meta_text = meta_file.content.as_deref().ok_or("Gist 元数据文件缺少内容")?;
+    let mut meta: GistMeta =
+        serde_json::from_str(meta_text).map_err(|err| format!("Gist 元数据损坏：{err}"))?;
+    let had_secrets = raw.files.contains_key(SECRETS_FILE) || meta.has_secrets;
+    if had_secrets {
+        meta.has_secrets = false;
+        meta.updated = sync::now_unix();
+        let updated_meta =
+            serde_json::to_string(&meta).map_err(|err| format!("元数据序列化失败：{err}"))?;
+        let files = serde_json::json!({
+            SECRETS_FILE: serde_json::Value::Null,
+            META_FILE: { "content": updated_meta },
+        });
+        client.patch_gist(gist_id, files)?;
+        let verify =
+            client.get_gist(gist_id)?.ok_or_else(|| format!("Gist {gist_id} 在写入后消失"))?;
+        let meta_ok = verify
+            .files
+            .get(META_FILE)
+            .and_then(|file| file.content.as_deref())
+            .and_then(|text| serde_json::from_str::<GistMeta>(text).ok())
+            .is_some_and(|value| !value.has_secrets);
+        if verify.files.contains_key(SECRETS_FILE) || !meta_ok {
+            return Err("Gist 凭据文件移除未通过校验，请稍后重试".into());
+        }
+    }
+    let data_dir = ctx.data_dir.as_path();
+    let mut state = LocalState::load(data_dir)?;
+    if state.secrets_base.is_some() || !state.last_secrets_digest.is_empty() {
+        state.secrets_base = None;
+        state.last_secrets_digest.clear();
+        state.save(data_dir)?;
+    }
+    if had_secrets {
+        Ok("已从 Gist 当前版本移除凭据文件；GitHub 修订历史可能仍保留旧密文，请轮换相关密码与密钥，或删除并重建 Gist".into())
+    } else {
+        Ok("Gist 中没有凭据文件，无需移除".into())
+    }
 }
 
 // ---- local state files ----
@@ -479,9 +558,11 @@ fn split_list(value: &str) -> BTreeSet<&str> {
     value.split(',').map(str::trim).filter(|item| !item.is_empty()).collect()
 }
 
-fn next_hlc(log: &Log) -> u64 {
-    let max = log.entries.iter().map(|entry| entry.hlc).max().unwrap_or(0);
-    now_millis().max(max.saturating_add(1))
+fn next_hlc(local: &Log, remote: Option<&Log>) -> u64 {
+    let local_max = local.entries.iter().map(|entry| entry.hlc).max().unwrap_or(0);
+    let remote_max =
+        remote.map(|log| log.entries.iter().map(|entry| entry.hlc).max().unwrap_or(0)).unwrap_or(0);
+    now_millis().max(local_max.saturating_add(1)).max(remote_max.saturating_add(1))
 }
 
 /// Append operations describing local edits relative to the last local log
@@ -801,6 +882,7 @@ struct RemoteGist {
     log: Log,
     secrets: Option<SecretBundle>,
     meta_has_secrets: bool,
+    secrets_present: bool,
     placeholder_only: bool,
 }
 
@@ -829,6 +911,7 @@ fn read_remote_gist(
                 log: Log::default(),
                 secrets: None,
                 meta_has_secrets: false,
+                secrets_present: false,
                 placeholder_only,
             });
         }
@@ -865,11 +948,13 @@ fn read_remote_gist(
         },
         _ => None,
     };
+    let secrets_present = raw.files.contains_key(SECRETS_FILE) || meta.has_secrets;
     Ok(RemoteGist {
         generation: meta.generation,
         log,
         secrets,
         meta_has_secrets: meta.has_secrets,
+        secrets_present,
         placeholder_only: false,
     })
 }
@@ -881,7 +966,7 @@ fn encode_b64(packet: &[u8]) -> String {
 fn check_file_size(name: &str, chars: usize) -> Result<(), String> {
     if chars > MAX_FILE_CHARS {
         return Err(format!(
-            "Gist 文件 {name} 过大（{chars} 字符，上限 {MAX_FILE_CHARS}）；请先清理历史后再同步"
+            "Gist 文件 {name} 过大（{chars} 字符，上限 {MAX_FILE_CHARS}）；当前版本尚未支持自动压缩，请先导出诊断信息后重建 Gist 同步"
         ));
     }
     Ok(())
@@ -934,8 +1019,7 @@ fn push_core(cfg: &SyncConfig, ctx: &GistContext<'_>) -> Result<SyncRun, String>
     let mut local_log = load_local_log(data_dir)?;
     let (initial_payload, mut expected_text) = sync::local_payload_at(&settings_path, data_dir)?;
     let mut expected_history = initial_payload.history.clone();
-    let hlc = next_hlc(&local_log);
-    append_local_diff(&mut local_log, &state.device_id, hlc, &initial_payload)?;
+    let mut local_diff_appended = false;
 
     let baseline_key =
         if cfg.gist_secrets { Some(BaselineKey::load_or_create(ctx.credentials)?) } else { None };
@@ -960,6 +1044,13 @@ fn push_core(cfg: &SyncConfig, ctx: &GistContext<'_>) -> Result<SyncRun, String>
             &ctx.passphrase,
             cfg.gist_secrets.then_some(ctx.secrets_passphrase.as_deref()).flatten(),
         )?;
+        if !local_diff_appended {
+            // Stamp local edits after the observed remote clock so clock skew
+            // cannot make a just-made local change lose the replay order.
+            let hlc = next_hlc(&local_log, Some(&remote.log));
+            append_local_diff(&mut local_log, &state.device_id, hlc, &initial_payload)?;
+            local_diff_appended = true;
+        }
         let (merged_log, check) = local_log.merge(&remote.log)?;
         let state_payload = merged_log.replay().into_payload(sync::now_unix(), &state.device_id);
         history_changed_any |= sync::apply_local_at(
@@ -993,6 +1084,7 @@ fn push_core(cfg: &SyncConfig, ctx: &GistContext<'_>) -> Result<SyncRun, String>
         if let (Some(local), Some(baseline_key), Some(secret_pass)) =
             (local_bundle.as_ref(), baseline_key.as_ref(), ctx.secrets_passphrase.as_deref())
         {
+            let local_key_files: BTreeSet<String> = local.key_files.keys().cloned().collect();
             let (merged_bundle, merge_report, apply_report) = match &remote.secrets {
                 Some(remote_bundle) => {
                     let base = state.secrets_base.clone().unwrap_or_default();
@@ -1003,19 +1095,18 @@ fn push_core(cfg: &SyncConfig, ctx: &GistContext<'_>) -> Result<SyncRun, String>
                         &base,
                         ctx.credentials,
                         ctx.home.as_deref(),
+                        &local_key_files,
                     )?;
                     (outcome.bundle, outcome.report, apply_report)
                 },
                 None => {
                     // Absence of a remote secrets file means "not synced yet", not deletion.
-                    let empty = SecretBaseline::default();
-                    let apply_report = sync_credentials::apply(
-                        local,
-                        &empty,
-                        ctx.credentials,
-                        ctx.home.as_deref(),
-                    )?;
-                    (local.clone(), sync_credentials::SecretMergeReport::default(), apply_report)
+                    // Push uploads local secrets; it must not re-apply local key files to local disk.
+                    (
+                        local.clone(),
+                        sync_credentials::SecretMergeReport::default(),
+                        sync_credentials::ApplyReport::default(),
+                    )
                 },
             };
             let has_content =
@@ -1045,9 +1136,12 @@ fn push_core(cfg: &SyncConfig, ctx: &GistContext<'_>) -> Result<SyncRun, String>
             updated: sync::now_unix(),
             device: state.device_id.clone(),
             log_entries: local_log.entries.len(),
-            has_secrets: remote.meta_has_secrets
-                || secrets_upload.is_some()
-                || state_bundle.is_some(),
+            has_secrets: secrets_upload.is_some()
+                || if cfg.gist_secrets {
+                    remote.secrets.is_some()
+                } else {
+                    remote.meta_has_secrets
+                },
         };
         let meta_text =
             serde_json::to_string(&meta).map_err(|err| format!("元数据序列化失败：{err}"))?;
@@ -1098,8 +1192,15 @@ fn push_core(cfg: &SyncConfig, ctx: &GistContext<'_>) -> Result<SyncRun, String>
             } else {
                 String::new()
             };
-            let message =
-                format!("Gist 已推送（generation={generation}，{}）{secrets_note}", check.report());
+            let secrets_warning = if !cfg.gist_secrets && remote.secrets_present {
+                "；远端仍保留凭据文件，可在设置页移除"
+            } else {
+                ""
+            };
+            let message = format!(
+                "Gist 已推送（generation={generation}，{}）{secrets_note}{secrets_warning}",
+                check.report()
+            );
             return Ok(SyncRun {
                 outcome: SyncOutcome { message, history_changed: history_changed_any },
                 #[cfg(test)]
@@ -1133,7 +1234,7 @@ fn pull_core(cfg: &SyncConfig, ctx: &GistContext<'_>) -> Result<SyncRun, String>
     let mut state = LocalState::load(data_dir)?;
     state.ensure_device_id()?;
     state.save(data_dir)?;
-    let local_log = load_local_log(data_dir)?;
+    let mut local_log = load_local_log(data_dir)?;
     let (local_payload, text) = sync::local_payload_at(&settings_path, data_dir)?;
     let local_history = local_payload.history.clone();
 
@@ -1157,6 +1258,10 @@ fn pull_core(cfg: &SyncConfig, ctx: &GistContext<'_>) -> Result<SyncRun, String>
         });
     }
 
+    // Pull merges remote changes without discarding local edits that were not
+    // pushed yet (for example settings changed before a startup auto-pull).
+    let hlc = next_hlc(&local_log, Some(&remote.log));
+    append_local_diff(&mut local_log, &state.device_id, hlc, &local_payload)?;
     let (merged_log, check) = local_log.merge(&remote.log)?;
     let state_payload = merged_log.replay().into_payload(sync::now_unix(), &state.device_id);
     let settings_changed = sync::apply_to_settings_text(&state_payload, &text) != text;
@@ -1171,6 +1276,8 @@ fn pull_core(cfg: &SyncConfig, ctx: &GistContext<'_>) -> Result<SyncRun, String>
         if let Some(remote_bundle) = &remote.secrets {
             let base = state.secrets_base.clone().unwrap_or_default();
             let mut local_bundle = sync_credentials::collect(ctx.credentials, data_dir)?;
+            let local_key_files: BTreeSet<String> =
+                local_bundle.key_files.keys().cloned().collect();
             let known = remote_bundle
                 .entries
                 .keys()
@@ -1185,6 +1292,7 @@ fn pull_core(cfg: &SyncConfig, ctx: &GistContext<'_>) -> Result<SyncRun, String>
                 &base,
                 ctx.credentials,
                 ctx.home.as_deref(),
+                &local_key_files,
             )?;
             secrets_changed = apply.stored > 0
                 || apply.deleted > 0
@@ -1207,10 +1315,23 @@ fn pull_core(cfg: &SyncConfig, ctx: &GistContext<'_>) -> Result<SyncRun, String>
     state.last_devices = check.devices;
     state.save(data_dir)?;
 
-    let message = if !settings_changed && !history_changed && !secrets_changed {
-        format!("已是最新（generation={}，{}）{secrets_note}", remote.generation, check.report())
+    let secrets_warning = if !cfg.gist_secrets && remote.secrets_present {
+        "；远端仍保留凭据文件，可在设置页移除"
     } else {
-        format!("已拉取 Gist（generation={}，{}）{secrets_note}", remote.generation, check.report())
+        ""
+    };
+    let message = if !settings_changed && !history_changed && !secrets_changed {
+        format!(
+            "已是最新（generation={}，{}）{secrets_note}{secrets_warning}",
+            remote.generation,
+            check.report()
+        )
+    } else {
+        format!(
+            "已拉取 Gist（generation={}，{}）{secrets_note}{secrets_warning}",
+            remote.generation,
+            check.report()
+        )
     };
     Ok(SyncRun {
         outcome: SyncOutcome { message, history_changed },

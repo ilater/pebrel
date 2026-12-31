@@ -53,3 +53,4 @@
 - Windows 管理员自动会话使用独立受保护目录，普通/管理员存储选择及更新快照边界见 [`管理员会话`](../architecture/notes/pebrel_app/platform/session_storage/2026-12-01-administrator-workspace-store.md)。
 - Codex 冷恢复保存 profile 名的边界见[会话快照](../architecture/notes/pebrel_app/session/2026-12-01-codex-profile-restore.md)。
 - 多种 CLI 启动选项与同会话权限的恢复边界见[启动模式](../architecture/notes/pebrel_app/session/2026-12-01-agent-launch-options.md)。
+- Gist 同步的 op-log/replay、帧加密、凭据包与版本限制边界见 [`sync`](../architecture/notes/pebrel_app/sync/)：Public Gist 可见性创建后不可改，关闭凭据同步不会清除远端文件，GitHub 修订历史可能保留旧密文；日志压缩与 900k 容量恢复仍为待办设计。

@@ -422,11 +422,15 @@ pub struct ApplyReport {
 
 /// Apply a merged bundle to the local OS credential store and `~/.ssh`.
 /// Existing private-key files are never overwritten; mismatches are reported.
+/// `skip_key_files` holds fingerprints already collected from local paths so
+/// syncing never duplicates a local key into `~/.ssh`; only remote-new keys are
+/// written to the SSH directory.
 pub fn apply(
     bundle: &SecretBundle,
     base: &SecretBaseline,
     credentials: &dyn CredentialAccess,
     home: Option<&Path>,
+    skip_key_files: &BTreeSet<String>,
 ) -> Result<ApplyReport, String> {
     let mut report = ApplyReport::default();
     for target in bundle.entries.keys() {
@@ -449,6 +453,9 @@ pub fn apply(
     }
 
     for entry in bundle.key_files.values() {
+        if skip_key_files.contains(&entry.fingerprint) {
+            continue;
+        }
         validate_key_file_hint(&entry.path_hint)?;
         let Some(home) = home else {
             report.key_file_conflicts.push(format!("{}（无法确定主目录）", entry.path_hint));
@@ -670,8 +677,10 @@ mod tests {
         bundle.set_secret("Pebrel/SSH/host".into(), b"new");
         bundle.set_key_file(".ssh/id_ed25519".into(), b"remote-key").unwrap();
         bundle.set_key_file("id_rsa".into(), b"new-key").unwrap();
+        let skipped = bundle.set_key_file("already-local".into(), b"local-collected").unwrap();
 
-        let report = apply(&bundle, &base, &credentials, Some(&home)).unwrap();
+        let skip: BTreeSet<String> = [skipped].into();
+        let report = apply(&bundle, &base, &credentials, Some(&home), &skip).unwrap();
         assert_eq!(credentials.get("Pebrel/SSH/host").unwrap(), b"new");
         assert_eq!(credentials.get("Pebrel/SSH/removed"), None);
         assert_eq!(report.stored, 1);
@@ -680,6 +689,7 @@ mod tests {
         assert_eq!(report.key_file_conflicts, vec![".ssh/id_ed25519".to_owned()]);
         assert_eq!(report.key_files_written, 1);
         assert_eq!(std::fs::read(home.join(".ssh/id_rsa")).unwrap(), b"new-key");
+        assert!(!home.join(".ssh/already-local").exists());
     }
 
     #[test]

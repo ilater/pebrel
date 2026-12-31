@@ -22,6 +22,7 @@ enum SyncAction {
     Push,
     Pull,
     Check,
+    RemoveSecrets,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -59,10 +60,15 @@ impl SyncStatus {
             Self::Message { text, .. } => (text.clone(), None),
             Self::CheckError(error) => (error.clone(), None),
             Self::Check(inspection) => {
+                let remote_ahead = inspection
+                    .remote_entries
+                    .is_some_and(|remote| remote > inspection.local_entries);
                 let state = if inspection.gist_id.is_empty() {
                     language.text(Message::SettingsSyncNoGist)
                 } else if inspection.in_sync {
                     language.text(Message::SettingsSyncInSync)
+                } else if remote_ahead || inspection.remote_secrets_pending == Some(true) {
+                    language.text(Message::SettingsSyncRemotePending)
                 } else {
                     language.text(Message::SettingsSyncPending)
                 };
@@ -111,6 +117,11 @@ fn sync_input(
         let input = if masked { input.masked(true) } else { input };
         input.default_value(value)
     })
+}
+
+/// A Gist's visibility is chosen at creation; GitHub cannot change it later.
+fn gist_visibility_locked(gist_id: &str) -> bool {
+    !gist_id.trim().is_empty()
 }
 
 impl SettingsPane {
@@ -225,6 +236,16 @@ impl SettingsPane {
             return;
         }
         self.sync_ui.config = self.read_sync_config(cx);
+        if toggle == SyncToggle::PublicGist && gist_visibility_locked(&self.sync_ui.config.gist_id)
+        {
+            let language = crate::gpui_shell::config::ui_language(cx);
+            self.sync_ui.status = Some(SyncStatus::Message {
+                text: language.text(Message::SettingsSyncVisibilityLocked).to_owned(),
+                error: true,
+            });
+            cx.notify();
+            return;
+        }
         match toggle {
             SyncToggle::AutoPull => self.sync_ui.config.auto_pull = value,
             SyncToggle::PublicGist => self.sync_ui.config.gist_public = value,
@@ -247,19 +268,53 @@ impl SettingsPane {
             return;
         }
         let config = self.sync_ui.config.clone();
-        self.sync_ui.busy = true;
         self.sync_ui.seq = self.sync_ui.seq.wrapping_add(1);
         let seq = self.sync_ui.seq;
         self.sync_ui.status = None;
-        let work = cx.background_executor().spawn(async move {
-            match action {
-                SyncAction::Push => SyncResult::Outcome(sync::push()),
-                SyncAction::Pull => SyncResult::Outcome(sync::pull()),
-                SyncAction::Check => SyncResult::Check(crate::sync_gist::inspect(&config)),
-            }
-        });
+        let (tx, rx) = futures::channel::oneshot::channel();
+        let spawned =
+            std::thread::Builder::new().name("pebrel-sync-action".into()).spawn(move || {
+                let result = match action {
+                    SyncAction::Push => SyncResult::Outcome(sync::push()),
+                    SyncAction::Pull => SyncResult::Outcome(sync::pull()),
+                    SyncAction::Check => SyncResult::Check(crate::sync_gist::inspect(&config)),
+                    SyncAction::RemoveSecrets => SyncResult::Outcome(
+                        crate::sync_gist::remove_remote_secrets(&config)
+                            .map(|message| sync::SyncOutcome { message, history_changed: false }),
+                    ),
+                };
+                let _ = tx.send(result);
+            });
+        if let Err(error) = spawned {
+            let language = crate::gpui_shell::config::ui_language(cx);
+            self.sync_ui.busy = false;
+            self.sync_ui.status = Some(SyncStatus::Message {
+                text: format!("{}：{error}", language.text(Message::SettingsSyncActionInterrupted)),
+                error: true,
+            });
+            cx.notify();
+            return;
+        }
+        self.sync_ui.busy = true;
         self.sync_ui.task = Some(cx.spawn_in(window, async move |this, cx| {
-            let result = work.await;
+            let result = match rx.await {
+                Ok(result) => result,
+                Err(_) => {
+                    let _ = this.update_in(cx, |this, _window, cx| {
+                        if seq != this.sync_ui.seq {
+                            return;
+                        }
+                        this.sync_ui.busy = false;
+                        let language = crate::gpui_shell::config::ui_language(cx);
+                        this.sync_ui.status = Some(SyncStatus::Message {
+                            text: language.text(Message::SettingsSyncActionInterrupted).to_owned(),
+                            error: true,
+                        });
+                        cx.notify();
+                    });
+                    return;
+                },
+            };
             let _ = this.update_in(cx, |this, window, cx| {
                 if seq != this.sync_ui.seq {
                     return;
@@ -289,6 +344,33 @@ impl SettingsPane {
         cx.notify();
     }
 
+    fn confirm_remove_remote_secrets(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sync_ui.busy {
+            return;
+        }
+        let language = crate::gpui_shell::config::ui_language(cx);
+        let pane = cx.weak_entity();
+        window.open_dialog(cx, move |dialog, window, _| {
+            let pane = pane.clone();
+            confirm_dialog(
+                dialog,
+                window,
+                language.text(Message::SettingsSyncRemoveRemoteSecrets),
+                language.text(Message::SettingsSyncRemoveRemoteSecretsConfirm),
+                language.text(Message::SettingsSyncRemoveRemoteSecrets),
+                language.text(Message::CommonCancel),
+                ButtonVariant::Danger,
+            )
+            .on_ok(move |_, window, cx| {
+                let _ = pane.update(cx, |this, cx| {
+                    this.run_sync_action(SyncAction::RemoveSecrets, window, cx);
+                });
+                true
+            })
+        });
+        cx.notify();
+    }
+
     fn sync_field_row(
         &self,
         label: &'static str,
@@ -315,11 +397,12 @@ impl SettingsPane {
         label: &'static str,
         checked: bool,
         toggle: SyncToggle,
+        enabled: bool,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         let switch = crate::gpui_shell::widgets::NebulaSwitch::new(id)
             .checked(checked)
-            .disabled(self.sync_ui.busy)
+            .disabled(self.sync_ui.busy || !enabled)
             .on_click(cx.listener(move |this, value: &bool, _window, cx| {
                 this.set_sync_toggle(toggle, *value, cx);
             }));
@@ -331,6 +414,15 @@ impl SettingsPane {
             .gap_3()
             .child(div().text_size(px(13.0)).child(label))
             .child(div().debug_selector(move || format!("sync-switch-{id}")).child(switch))
+    }
+
+    fn sync_warning(&self, text: &'static str, error: bool, cx: &App) -> gpui::Div {
+        div()
+            .w_full()
+            .text_size(px(11.5))
+            .line_height(gpui::relative(1.5))
+            .text_color(if error { cx.theme().danger } else { cx.theme().muted_foreground })
+            .child(text)
     }
 
     fn sync_backend_button(
@@ -385,6 +477,8 @@ impl SettingsPane {
         let language = crate::gpui_shell::config::ui_language(cx);
         let backend = self.sync_ui.config.backend;
         let busy = self.sync_ui.busy;
+        let gist_id = self.sync_input_value(GIST_ID, cx);
+        let visibility_locked = gist_visibility_locked(&gist_id);
         let mut card = design::settings_card(cx).px(px(16.0)).py(px(14.0)).gap(px(12.0));
         card = card.child(
             h_flex()
@@ -466,13 +560,34 @@ impl SettingsPane {
                         language.text(Message::SettingsSyncPublicGist),
                         self.sync_ui.config.gist_public,
                         SyncToggle::PublicGist,
+                        !visibility_locked,
                         cx,
                     ))
+                    .when(visibility_locked, |column| {
+                        column.child(self.sync_warning(
+                            language.text(Message::SettingsSyncVisibilityLocked),
+                            false,
+                            cx,
+                        ))
+                    })
+                    .when(!visibility_locked && self.sync_ui.config.gist_public, |column| {
+                        column.child(self.sync_warning(
+                            language.text(Message::SettingsSyncPublicGistWarning),
+                            true,
+                            cx,
+                        ))
+                    })
                     .child(self.sync_toggle_row(
                         "sync-credentials",
                         language.text(Message::SettingsSyncSyncCredentials),
                         self.sync_ui.config.gist_secrets,
                         SyncToggle::SyncCredentials,
+                        true,
+                        cx,
+                    ))
+                    .child(self.sync_warning(
+                        language.text(Message::SettingsSyncCredentialsWarning),
+                        false,
                         cx,
                     ));
             },
@@ -482,6 +597,7 @@ impl SettingsPane {
             language.text(Message::SettingsSyncAutoPull),
             self.sync_ui.config.auto_pull,
             SyncToggle::AutoPull,
+            true,
             cx,
         ));
 
@@ -519,7 +635,25 @@ impl SettingsPane {
                     false,
                     cx,
                 ))
-            });
+            })
+            .when(
+                backend == SyncBackend::Gist
+                    && visibility_locked
+                    && !self.sync_ui.config.gist_secrets,
+                |row| {
+                    let remove = Button::new("sync-remove-secrets")
+                        .label(language.text(Message::SettingsSyncRemoveRemoteSecrets))
+                        .disabled(busy)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.confirm_remove_remote_secrets(window, cx);
+                        }));
+                    row.child(
+                        crate::gpui_shell::widgets::settings_button(remove, true, cx)
+                            .h(px(32.0))
+                            .text_size(px(12.5)),
+                    )
+                },
+            );
 
         let mut page = v_flex()
             .w_full()
@@ -565,5 +699,17 @@ impl SettingsPane {
             );
         }
         page
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::gist_visibility_locked;
+
+    #[test]
+    fn gist_visibility_is_only_editable_before_a_gist_exists() {
+        assert!(!gist_visibility_locked(""));
+        assert!(!gist_visibility_locked("  "));
+        assert!(gist_visibility_locked("gist-123"));
     }
 }

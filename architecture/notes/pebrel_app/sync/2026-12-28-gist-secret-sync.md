@@ -41,11 +41,13 @@ package uses a **separate high-entropy passphrase** from the Gist settings log.
 ## Decision
 
 - Keep the whitelisted settings/keybind/history op-log (`NEBSYNC2`) strictly
-  secret-free. Add a **separate credential ciphertext package** (`NEBSECRET1`)
+  secret-free. Add a **separate credential ciphertext package** (`NEBSECR1`)
   as a distinct file in the same gist, sealed with its own passphrase, salt,
   nonce and AAD binding `gist_id` and purpose. Never store credentials in the
-  append-only op-log: key rotation or deletion must be able to remove old
-  ciphertext instead of leaving it in history forever.
+  append-only op-log: an append-only log cannot replace or delete a rotated
+  credential. Replacing or removing `pebrel-secrets.b64` only cleans the
+  current Gist revision; GitHub retains earlier revisions, so true revocation
+  requires rotating the actual credentials or deleting the Gist.
 - Enforce a high-entropy gate for the credential passphrase: the existing weak
   blacklist plus a minimum length and character-class diversity requirement.
   Use stronger Argon2id parameters (64 MiB, t=3, p=4) on the background thread
@@ -93,9 +95,24 @@ package uses a **separate high-entropy passphrase** from the Gist settings log.
   they are never deleted by sync. Writeback targets `~/.ssh/<name>` and never
   overwrites a differing existing file — conflicts are reported in the sync
   outcome (`key_conflicts=N`). Path hints are `.ssh/<name>` or the bare name.
+  Push and pull skip fingerprints already collected from local profiles, so a
+  key stored under `~/keys/...` is not duplicated into `~/.ssh`; only
+  remote-new keys are written there.
 - A missing remote secrets file means "not synced yet", never deletion. Once a
   remote bundle exists, local revocations can replace it with an empty sealed
   bundle and propagate to other devices.
+- Turning `gist_secrets` off stops reading/writing the bundle but leaves any
+  existing remote file in place; push/pull results warn about it. The explicit
+  "remove synced credentials from Gist" action deletes the current file and
+  clears the local baseline, and its confirmation plus docs state that Gist
+  revision history may retain earlier ciphertext.
+- `SyncCheck` (`inspect`) also compares local credential tags and key-file
+  fingerprints against the HMAC baseline and the remote bundle digest against
+  the last synced digest, so Check reports pending local or remote credential
+  changes instead of claiming "in sync".
+- Gist visibility is chosen at creation and cannot be changed afterwards; the
+  UI locks the Public Gist switch once `gist_id` is set and displays the
+  GitHub metadata/token-scope and public-gist offline-guessing warnings.
 
 ## Consequences
 
@@ -103,7 +120,9 @@ This supersedes the 2026-07-28 "credentials never enter sync" boundary for the
 opt-in Gist backend only. WebDAV remains secret-free. Multi-device credential
 recovery requires the separate credential passphrase on each device, and
 private-key file placement may need manual resolution when a target already has
-a key at the hinted path.
+a key at the hinted path. Removing a credential file or disabling credential
+sync does not revoke GitHub revision history; users must rotate affected
+passwords/keys or delete and recreate the Gist.
 
 ## Validation
 
@@ -111,10 +130,11 @@ a key at the hinted path.
 passphrase, tampered ciphertext, AAD mismatch, weak-passphrase rejection,
 base64 integrity, credential discovery, three-way merge (local change, remote
 addition, deletion, conflict), target-namespace rejection, non-overwriting key
-writeback, and mocked multi-device Gist credential round trip with conflict
-reporting. Explicit key deletion propagation remains intentionally unsupported
-(private-key files are additive-only); interactive UI acceptance on a real
-GitHub account is still pending.
+writeback, skipping already-local key fingerprints, remote-secret removal,
+local/remote pending credential inspection, and mocked multi-device Gist
+credential round trip with conflict reporting. Explicit key delete propagation
+remains intentionally unsupported (private-key files are additive-only);
+interactive UI acceptance on a real GitHub account is still pending.
 
 ## Supersedes
 

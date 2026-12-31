@@ -129,17 +129,28 @@ diagnostics, not cryptographic proof of another device's local file state.
   automatic compaction to a fresh genesis frame is **not implemented yet**.
 - Each installation generates a random device id stored in
   `pebrel_gist_state.json`; local logs persist in `pebrel_gist_log.json`.
+- Pull appends the local diff to the local log before merging, so startup
+  auto-pull and manual Pull keep unpushed local settings/keybinds while still
+  applying remote entries. Push and Pull allocate the local HLC after observing
+  the remote log (`max(now, local_max+1, remote_max+1)`), so a remote clock
+  ahead cannot make a fresh local edit lose the replay order.
 - The GPUI Settings appends a stable `sync` route (last section, grouped under
   connections, searchable via `settings.search.terms.sync`). It edits
   `SyncConfig` (backend, WebDAV URL/username, Gist id, visible/public,
   credential sync, auto-pull) and sends WebDAV/Gist credentials straight to the
   OS credential store; secret inputs are cleared after a successful save and
-  never enter settings files. Push/Pull/Check run on the background executor
-  and save pending fields first. `SyncConfig::save` keeps `allow_http` intact.
+  never enter settings files. Public Gist visibility is only editable before a
+  Gist exists; the switch locks once `gist_id` is set and UI text states the
+  GitHub metadata/token-scope and public offline-guessing risks. Push/Pull/
+  Check/Remove-secrets run on a dedicated OS thread (not the shared GPUI
+  background executor) and save pending fields first; a process-wide mutex
+  serializes Gist operations against startup auto-pull and other windows.
+  `SyncConfig::save` keeps `allow_http` intact.
 - `sync_gist::inspect` is a read-only verification: it checks local log chains,
   compares local settings/keybinds/history against replayed state
   (`local_pending`), fetches and decrypts the remote log, merges without
-  writing, and reports `in_sync`, digests and counts via `GistInspection`.
+  writing, and reports `in_sync`, digests and counts via `GistInspection`,
+  including local/remote pending credential state when credential sync is on.
   The Check button is shown for the Gist backend only; WebDAV keeps its
   previous behavior.
 - GPUI startup spawns a background auto-pull when `auto_pull_enabled()` (gate
@@ -157,10 +168,13 @@ idempotent merge, conflicts, tombstones, chain tamper detection, whitelist
 enforcement, history cap, frame crypto, mocked Gist CRUD with auth header
 checks and public visibility, a simulated concurrent PATCH retry where both
 writes survive, 403 rate-limit retry, truncated-response rejection, oversized
-file rejection, multi-device settings round trip and read-only inspection of
-in-sync and pending-local states. Settings navigation/search tests cover the
-new `sync` route and aliases; `cargo test -p pebrel --test i18n_contract`
-covers catalogs and allocation contracts.
+file rejection, multi-device settings round trip, pull preserving pending local
+edits, future remote HLC ordering, and read-only inspection of in-sync,
+pending-local and pending-credential states. Settings navigation/search tests
+cover the new `sync` route and aliases; `cargo test -p pebrel --test
+i18n_contract` covers catalogs and allocation contracts. Log compaction and
+recovery beyond the 900k file cap remain future work recorded in
+[2026-12-31-gist-log-compaction.md](2026-12-31-gist-log-compaction.md).
 
 ## Supersedes
 

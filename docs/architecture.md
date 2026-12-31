@@ -36,6 +36,7 @@ to rename all existing directories or create abstract interfaces everywhere.
 | `pebrel_app/src/ssh_session/integration.rs` | Authenticated exec/PTY orchestration for remote hook installation and shell startup | Provider policy or a second Agent state machine |
 | `pebrel_app/src/ai_agents` | Agent identity and structurally constrained screen observations | Authority to overwrite hook results or infer remote completion from silence |
 | `pebrel_app/src/gpui_shell` | GPUI views, UI state, commands and subscriptions | A second settings/domain implementation |
+| `pebrel_app/src/sync.rs`, `sync_gist/`, `sync_log.rs`, `sync_crypto.rs`, `sync_credentials.rs` | WebDAV snapshot sync, Gist op-log transport/replay, frame crypto and opt-in credential bundle merge | A settings UI store, a second whitelist, or an unauthenticated remote trust |
 | `pebrel_app/src/product_ui` | Feature-selected shared presentation facade | A route to legacy rendering dependencies |
 | `pebrel_app/src/display`, `renderer` | Legacy rendering and still-shared extracted models | A source of new undifferentiated functionality |
 | `pebrel_app/src/display/animations.rs` | Legacy window animation state and shared frame snapshots behind existing display operations | Public tween fields or rendering/hit-test ownership |
