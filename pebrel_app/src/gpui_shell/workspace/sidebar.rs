@@ -125,7 +125,8 @@ impl NebulaWorkspace {
             SidebarActivity::Idle => return None,
             SidebarActivity::Running => {
                 let (track, head) = crate::gpui_shell::theme::sidebar_spinner_colors(cx, active);
-                Self::spinner(self.spinner_phase, track, head, cx.weak_entity()).into_any_element()
+                let phase = self.activity_spinner_phase(cx.background_executor().now());
+                Self::spinner(phase, track, head, cx.weak_entity()).into_any_element()
             },
             SidebarActivity::Paused => symbol(IconName::Pause, theme.warning),
             SidebarActivity::Done => {
@@ -157,35 +158,39 @@ impl NebulaWorkspace {
                 // 两处 status 容器的 hover 都用 invisible()：GPUI 的 Hidden
                 // 分支跳过子元素 paint，根本不会走到这里。折叠/滚动则由
                 // 当前 content mask 裁定；不要改成仍会调用 paint 的 opacity(0)。
-                if bounds.intersect(&window.content_mask().bounds).is_empty() {
-                    return;
-                }
-                let _ = workspace.update(cx, |workspace, cx| {
-                    workspace.spinner_visible.set(true);
-                    workspace.arm_activity_spinner_frame(window, cx);
-                });
                 // SVG mask 按宽度等比栅格化；吸附后仍须保持物理像素正方形，
                 // 否则 16×17 的边界会让实际 sprite 中心与旋转中心错开。
                 let side = window.pixel_snap(bounds.size.width.min(bounds.size.height));
                 let origin =
                     window.pixel_snap_point(bounds.center() - gpui::point(side / 2.0, side / 2.0));
                 let bounds = Bounds::new(origin, size(side, side));
-                let center = bounds.center();
-                let scale = window.scale_factor();
-                let transform = gpui::TransformationMatrix::unit()
-                    .translate(center.scale(scale))
-                    .rotate(gpui::radians(phase * std::f32::consts::TAU))
-                    .translate(center.scale(-scale));
-                for (path, matrix, color) in [
-                    ("icons/nebula-spinner-track.svg", gpui::TransformationMatrix::unit(), track),
-                    ("icons/nebula-spinner-arc.svg", transform, head),
-                ] {
-                    if let Err(error) =
-                        window.paint_svg(bounds, path.into(), None, matrix, color.into(), cx)
-                    {
-                        log::warn!("cannot draw activity spinner: {error}");
-                    }
+                if bounds.intersect(&window.content_mask().bounds).is_empty() {
+                    return;
                 }
+                if let Err(error) = window.paint_svg(
+                    bounds,
+                    "icons/nebula-spinner-track.svg".into(),
+                    None,
+                    gpui::TransformationMatrix::unit(),
+                    track.into(),
+                    cx,
+                ) {
+                    log::warn!("cannot draw activity spinner track: {error}");
+                }
+                if let Err(error) = window.paint_rotating_svg(
+                    bounds,
+                    "icons/nebula-spinner-arc.svg".into(),
+                    head.into(),
+                    phase,
+                    cx,
+                ) {
+                    log::warn!("cannot draw activity spinner arc: {error}");
+                    return;
+                }
+                let _ = workspace.update(cx, |workspace, cx| {
+                    workspace.spinner_visible = true;
+                    workspace.arm_activity_spinner_frame(window, cx);
+                });
             },
         )
         .size(px(12.0))
