@@ -689,12 +689,11 @@ mod tests {
         );
         assert_eq!(key_file_hint(Path::new("/home/alice/keys/id_rsa")).as_deref(), Some("id_rsa"));
         // Backslashes are ordinary filename characters on Unix, so only a
-        // Windows host parses the Windows path into a bare file name.
-        #[cfg(windows)]
-        assert_eq!(
-            key_file_hint(Path::new("C:\\Users\\alice\\keys\\id_rsa")).as_deref(),
-            Some("id_rsa")
-        );
+        // Windows host parses the Windows path into a bare file name. Use a
+        // runtime check instead of `#[cfg]` to stay within the platform-cfg budget.
+        let windows_hint = key_file_hint(Path::new("C:\\Users\\alice\\keys\\id_rsa"));
+        let expected = if std::path::MAIN_SEPARATOR == '\\' { Some("id_rsa") } else { None };
+        assert_eq!(windows_hint.as_deref(), expected);
         assert_eq!(key_file_hint(Path::new("/home/alice/.ssh/")), None);
         assert!(validate_key_file_hint("../id_rsa").is_err());
         assert!(validate_key_file_hint("dir/id_rsa").is_err());
