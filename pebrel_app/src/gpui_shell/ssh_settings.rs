@@ -859,13 +859,19 @@ impl SettingsPane {
                 }
             }
         }
-        if crate::display::auth_sections(editor.auth).0
-            && editor.save_password
-            && !password.is_empty()
-        {
-            if let Err(error) =
-                crate::ssh_credentials::store_password(&destination, password.as_bytes())
-            {
+        if crate::display::auth_sections(editor.auth).0 && !password.is_empty() {
+            if editor.save_password {
+                if let Err(error) =
+                    crate::ssh_credentials::store_password(&destination, password.as_bytes())
+                {
+                    self.ssh_status = Some(SshStatus::CredentialSaveFailed(error.to_string()));
+                    self.ssh_editor = Some(editor);
+                    cx.notify();
+                    return;
+                }
+            } else if let Err(error) = crate::ssh_credentials::forget_password(&destination) {
+                // The user typed a replacement password but chose not to keep
+                // it; the previous stored value is stale and must not remain.
                 self.ssh_status = Some(SshStatus::CredentialSaveFailed(error.to_string()));
                 self.ssh_editor = Some(editor);
                 cx.notify();

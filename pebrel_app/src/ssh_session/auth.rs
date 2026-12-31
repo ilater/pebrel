@@ -173,6 +173,24 @@ fn resume_interactive_after_password(result: &AuthResult, skipped: bool) -> bool
         if remaining_methods.contains(&MethodKind::KeyboardInteractive))
 }
 
+/// Whether a direct `password` method reply explicitly rejected the stored
+/// credential. When the server no longer offers password authentication the
+/// failure is ambiguous (for example attempt limits are exhausted), so it is
+/// not treated as proof that the password itself is wrong.
+fn password_rejection_is_explicit(methods: &MethodSet, partial_success: bool) -> bool {
+    !partial_success && methods.contains(&MethodKind::Password)
+}
+
+#[test]
+fn password_rejection_is_explicit_only_with_password_method_available() {
+    let methods = |kinds: &[MethodKind]| -> MethodSet { kinds.into() };
+
+    assert!(password_rejection_is_explicit(&methods(&[MethodKind::Password]), false));
+    assert!(!password_rejection_is_explicit(&methods(&[MethodKind::Password]), true));
+    assert!(!password_rejection_is_explicit(&methods(&[]), false));
+    assert!(!password_rejection_is_explicit(&methods(&[MethodKind::KeyboardInteractive]), false));
+}
+
 #[test]
 fn password_partial_success_can_resume_only_a_previously_skipped_interactive_step() {
     for (accepted, offered, skipped, resume) in [
@@ -223,6 +241,7 @@ pub(super) async fn authenticate(
     let mut reusable_password = None;
     let mut loaded_stored_password = false;
     let mut stored_password_attempted = false;
+    let mut stored_password_explicitly_rejected = false;
     let mut password_accepted = false;
     let mut interactive_prompt_was_shown = false;
     let mut local_key_errors = Vec::new();
@@ -293,6 +312,8 @@ pub(super) async fn authenticate(
                     match result {
                         AuthResult::Success => break true,
                         AuthResult::Failure { remaining_methods: methods, partial_success } => {
+                            stored_password_explicitly_rejected =
+                                password_rejection_is_explicit(&methods, partial_success);
                             remaining_methods = Some(methods);
                             password_accepted = partial_success;
                         },
@@ -373,17 +394,15 @@ pub(super) async fn authenticate(
         return Ok(());
     }
 
-    // Merely loading a secret, or cancelling another factor, is not a password rejection.
-    if stored_password_attempted && !password_accepted && !interactive_prompt_was_shown {
-        if let Err(error) = crate::ssh_credentials::forget_password(&destination.original) {
-            warn!("Could not remove rejected SSH password: {error}");
-        }
+    // Saved passwords are never removed after a failed login. A rejection can
+    // come from a changed password, MFA, policy or configuration, and must not
+    // wipe the stored value behind the user's back; updating the password in
+    // host settings replaces it explicitly.
+    let mut message = auth_failure(profile.auth, key_count, &local_key_errors);
+    if stored_password_explicitly_rejected {
+        message.push_str("；已保存的密码被拒绝，请在主机设置中更新密码");
     }
-    Err(agent::with_diagnostic(
-        auth_failure(profile.auth, key_count, &local_key_errors),
-        agent_attempt.as_ref(),
-    )
-    .into())
+    Err(agent::with_diagnostic(message, agent_attempt.as_ref()).into())
 }
 
 /// 无人值守版认证沿用正式连接的计划；草稿密码只替代其中的保存密码。明确的

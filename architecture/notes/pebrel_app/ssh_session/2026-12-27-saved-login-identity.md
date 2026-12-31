@@ -38,9 +38,12 @@ use a saved password or offer opt-in storage. Store an answer only on successful
 authentication, carrying an opted-in first factor in a zeroizing buffer until
 all remaining challenges succeed. Revisit an interactive step only if policy
 allowed it and the server did not offer it on the first pass. An accepted login
-is never reused for a second challenge. Do not forget a password just because
-it was loaded, a second factor failed or a prompt was cancelled. Interactive-only
-mode does not offer storage.
+is never reused for a second challenge. Saved passwords are never removed
+automatically after a failed login: a rejection can come from a changed
+password, MFA/PAM, policy or configuration. Failures only report a hint to
+update the saved password. A stored value is replaced or cleared only when the
+user enters a new password and saves it (or explicitly declines to keep the new
+value in host settings). Interactive-only mode does not offer storage.
 
 ## Rejected alternatives
 Global credential rewriting or matching by resolved hostname could mix accounts,

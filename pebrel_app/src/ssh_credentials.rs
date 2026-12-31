@@ -5,7 +5,7 @@ const ATTEMPT_ENV: &str = "PEBREL_SSH_ASKPASS_ATTEMPT";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AskpassAction {
     UseStored,
-    ForgetAndPrompt,
+    PromptForReplacement,
     Prompt,
 }
 
@@ -101,7 +101,7 @@ fn askpass_env_value(key: &str, mut get: impl FnMut(&str) -> Option<String>) -> 
 pub fn askpass_action(has_stored_password: bool, attempt_marker_exists: bool) -> AskpassAction {
     match (has_stored_password, attempt_marker_exists) {
         (true, false) => AskpassAction::UseStored,
-        (true, true) => AskpassAction::ForgetAndPrompt,
+        (true, true) => AskpassAction::PromptForReplacement,
         (false, _) => AskpassAction::Prompt,
     }
 }
@@ -355,8 +355,9 @@ pub(crate) mod windows_store {
                 }
                 1
             },
-            AskpassAction::ForgetAndPrompt => {
-                let _ = delete_password(&destination);
+            AskpassAction::PromptForReplacement => {
+                // The saved password failed, but it is only replaced when the
+                // user enters a new value and opts to save it.
                 prompt_and_return(&destination, None, marker.as_deref(), true)
             },
             AskpassAction::Prompt => prompt_and_return(&destination, None, marker.as_deref(), true),
@@ -568,8 +569,8 @@ mod tests {
     }
 
     #[test]
-    fn repeated_request_for_saved_password_forgets_and_prompts() {
-        assert_eq!(askpass_action(true, true), AskpassAction::ForgetAndPrompt);
+    fn repeated_request_for_saved_password_prompts_for_replacement() {
+        assert_eq!(askpass_action(true, true), AskpassAction::PromptForReplacement);
     }
 
     #[test]
