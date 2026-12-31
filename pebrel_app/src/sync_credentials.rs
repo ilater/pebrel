@@ -688,6 +688,9 @@ mod tests {
             Some(".ssh/id_ed25519")
         );
         assert_eq!(key_file_hint(Path::new("/home/alice/keys/id_rsa")).as_deref(), Some("id_rsa"));
+        // Backslashes are ordinary filename characters on Unix, so only a
+        // Windows host parses the Windows path into a bare file name.
+        #[cfg(windows)]
         assert_eq!(
             key_file_hint(Path::new("C:\\Users\\alice\\keys\\id_rsa")).as_deref(),
             Some("id_rsa")
