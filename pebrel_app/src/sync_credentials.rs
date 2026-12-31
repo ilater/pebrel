@@ -478,7 +478,7 @@ pub fn apply(
         if let Some(parent) = destination.parent() {
             std::fs::create_dir_all(parent)
                 .map_err(|err| format!("创建 SSH 目录失败：{}：{err}", parent.display()))?;
-            restrict_ssh_dir(parent);
+            crate::platform::private_file::restrict_ssh_directory(parent);
         }
         crate::atomic_file::write_private(&destination, &content)
             .map_err(|err| format!("写入私钥失败：{}：{err}", destination.display()))?;
@@ -486,17 +486,6 @@ pub fn apply(
     }
     Ok(report)
 }
-
-#[cfg(unix)]
-fn restrict_ssh_dir(dir: &Path) {
-    use std::os::unix::fs::PermissionsExt as _;
-    if dir.file_name().is_some_and(|name| name == ".ssh") {
-        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
-    }
-}
-
-#[cfg(not(unix))]
-fn restrict_ssh_dir(_dir: &Path) {}
 
 /// Short hex digest of a bundle without exposing any values (for reports).
 pub fn bundle_digest(bundle: &SecretBundle) -> String {
