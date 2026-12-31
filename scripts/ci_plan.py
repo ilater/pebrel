@@ -77,6 +77,52 @@ class PlanError(ValueError):
     """An event cannot be converted into a safe CI plan."""
 
 
+# Package inputs that change what automatic Preview artifacts contain. Mirrors
+# the former `paths` filter of preview-packages.yml; `preview` pushes bypass it.
+PREVIEW_PACKAGE_INPUT_PATTERNS = (
+    "**/Cargo.toml",
+    "Cargo.lock",
+    "rust-toolchain.toml",
+    "pebrel_app/build.rs",
+    "pebrel_app/build/**",
+    "pebrel_app/res/**",
+    "pebrel_app/windows/**",
+    "assets/**",
+    "packaging/**",
+    "scripts/package*",
+    "scripts/build-*",
+    "scripts/installer*",
+    "scripts/prepare-windows-runtime.ps1",
+    "scripts/preview_release.py",
+    "scripts/conformance/**",
+    "scripts/tests/test_preview_release.py",
+    ".github/workflows/preview-packages.yml",
+)
+
+
+def _preview_package_input(path: str, pattern: str) -> bool:
+    if pattern.startswith("**/"):
+        return path.rsplit("/", 1)[-1] == pattern[3:]
+    if pattern.endswith("/**"):
+        return path.startswith(pattern[:-2])
+    from fnmatch import fnmatchcase
+
+    return fnmatchcase(path, pattern)
+
+
+def preview_push_builds_packages(branch: str, changed_paths: Sequence[str]) -> bool:
+    """Preview pushes always package; main only when package inputs change."""
+    if branch == "preview":
+        return True
+    if branch != "main":
+        raise PlanError(f"unsupported Preview push branch {branch!r}")
+    return any(
+        _preview_package_input(path, pattern)
+        for path in changed_paths
+        for pattern in PREVIEW_PACKAGE_INPUT_PATTERNS
+    )
+
+
 def preview_macos_matrix(event_name: str) -> list[dict[str, str]]:
     """A manual Preview builds the complete release set, including Intel."""
     if event_name not in {"push", "workflow_dispatch"}:

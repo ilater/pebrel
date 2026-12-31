@@ -78,7 +78,12 @@ class NativeSuiteTests(unittest.TestCase):
         push = re.search(r"^  push:(.*?)(?=^  [a-z_]+:|\Z)", events, re.M | re.S)
         self.assertIsNotNone(push)
         self.assertIn("branches: [main, preview]", push.group(1))
-        self.assertIn("paths:", push.group(1))
+        # Path filters cannot vary by branch, so preview pushes always build and
+        # the scope job decides whether a main push touches package inputs.
+        self.assertNotIn("paths:", push.group(1))
+        self.assertIn("preview_push_builds_packages", workflow)
+        self.assertIn("needs: scope", workflow)
+        self.assertIn("if: needs.scope.outputs.build == 'true'", workflow)
         self.assertIn("preview_macos_matrix(os.environ['GITHUB_EVENT_NAME'])", workflow)
         self.assertIn("include: ${{ fromJSON(needs.prepare.outputs.macos_matrix) }}", workflow)
         self.assertIn('if [[ "$GITHUB_EVENT_NAME" == push ]]; then\n            notes_args=(--development-check)', workflow)

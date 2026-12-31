@@ -3,6 +3,8 @@
 ## Status
 
 Requested on 2026-12-25 and recorded as the current Preview workflow policy.
+Revised on 2026-12-31: every push to `preview` builds Preview packages, while
+`main` keeps its package-input filter.
 
 ## Context
 
@@ -12,8 +14,11 @@ builds for hosted macOS runners (see
 [2026-09-23-pr-checks-without-preview-packages.md](2026-09-23-pr-checks-without-preview-packages.md)).
 The `preview` branch is a separate integration branch rather than a PR check, so
 building development Preview packages there does not reintroduce that contention.
-The request is to let pushes to `preview` produce Preview packages with the same
-trigger policy as `main`.
+The initial request was to let pushes to `preview` produce Preview packages
+with the same trigger policy as `main`. That path filter was shared by both
+branches, so a push to `preview` that only changed application code (for
+example SSH authentication) produced no Preview package. The 2026-12-31 request
+is for every `preview` push to build a Preview package.
 
 ## Evidence
 
@@ -31,17 +36,28 @@ trigger policy as `main`.
 ## Decision
 
 Add `preview` to the `push.branches` list of `preview-packages.yml` →
-`[main, preview]`, keeping the existing `paths` filter, conformance jobs,
-development asset validation, artifact retention and publication gate unchanged.
-Pull requests still run only `Full native tests`; public Preview prereleases
-still require an explicit dispatch with `publish=true` and reviewed notes.
-Update the CI contract test and `CONTRIBUTING.md` to describe the new branch.
+`[main, preview]` (2026-12-25). Remove the shared `paths` filter from the push
+trigger and add a lightweight `scope` job: it always selects packaging for
+`preview` pushes and non-push events, and for `main` pushes selects packaging
+only when `preview_push_builds_packages()` in `scripts/ci_plan.py` matches the
+changed files against the former package-input patterns. `prepare` (and thus
+all package jobs) runs only when `scope` selects it. Conformance jobs,
+development asset validation, artifact retention and the publication gate stay
+unchanged. Pull requests still run only `Full native tests`; public Preview
+prereleases still require an explicit dispatch with `publish=true` and reviewed
+notes. Update the CI contract tests and `CONTRIBUTING.md`.
 
 ## Rejected alternatives
 
-- Removing the `paths` filter for `preview` so every commit builds packages:
-  repeats expensive Linux/macOS builds when package inputs did not change. The
-  requester chose to keep the `main` filter behavior.
+- Sharing one `paths` filter for `main` and `preview`: cheaper, but skips
+  Preview artifacts for code-only `preview` commits, which the 2026-12-31
+  request rejected.
+- Removing the `paths` filter for both branches: repeats expensive Linux/macOS
+  builds on `main` when package inputs did not change; the scoped decision
+  keeps `main` filtered.
+- Splitting into a separate workflow for `preview` pushes: duplicates the
+  package/conformance graph and concurrency groups; a gating job keeps one
+  workflow.
 - Restoring the `pull_request` trigger: reintroduces runner contention with
   required checks documented in the 2026-09-23 decision.
 - Publishing a public prerelease on `preview` pushes: would bypass reviewed
@@ -49,16 +65,19 @@ Update the CI contract test and `CONTRIBUTING.md` to describe the new branch.
 
 ## Consequences
 
-Pushes to `preview` that touch package inputs now produce development Preview
-artifacts in Actions, validated by the same Linux, macOS and Windows conformance
-jobs as `main`, without creating public GitHub Releases. The concurrency group
+Every push to `preview` produces development Preview artifacts in Actions,
+validated by the same Linux, macOS and Windows conformance jobs as `main`,
+without creating public GitHub Releases; `main` still builds only when package
+inputs change. The `scope` job adds a short ubuntu job to every automatic run
+(and a skipped prepare on filtered `main` pushes). The concurrency group
 `preview-${{ github.ref }}` keeps `main` and `preview` runs independent.
 
 ## Validation
 
-`python -m unittest scripts.tests.test_ci_native_tests` passes with the updated
-exact branch assertion while retaining the PR-exclusion and manual-publication
-regressions. No live GitHub Actions run was executed in this workspace.
+`python -m unittest scripts.tests.test_ci_native_tests` covers the trigger
+contract and `scripts/tests/test_ci_plan.py` covers
+`preview_push_builds_packages` for preview-always and main-package-input cases.
+No live GitHub Actions run was executed in this workspace.
 
 ## Supersedes
 

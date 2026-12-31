@@ -7,25 +7,8 @@ on:
   # Pull requests use Full native tests; packages are built on main/preview or on request.
   push:
     branches: [main, preview]
-    # Native tests cover every PR; package only when package inputs change.
-    paths:
-      - "**/Cargo.toml"
-      - "Cargo.lock"
-      - "rust-toolchain.toml"
-      - "pebrel_app/build.rs"
-      - "pebrel_app/build/**"
-      - "pebrel_app/res/**"
-      - "pebrel_app/windows/**"
-      - "assets/**"
-      - "packaging/**"
-      - "scripts/package*"
-      - "scripts/build-*"
-      - "scripts/installer*"
-      - "scripts/prepare-windows-runtime.ps1"
-      - "scripts/preview_release.py"
-      - "scripts/conformance/**"
-      - "scripts/tests/test_preview_release.py"
-      - ".github/workflows/preview-packages.yml"
+    # Every preview push builds packages; main pushes only when package inputs
+    # change (decided by the `scope` job, because paths filters cannot vary by branch).
   workflow_dispatch:
     inputs:
       preview_id:
@@ -58,8 +41,55 @@ env:
   PYTHONUTF8: "1"
 
 jobs:
+  scope:
+    name: Resolve Preview build scope
+    runs-on: ubuntu-22.04
+    outputs:
+      build: ${{ steps.scope.outputs.build }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Decide whether Preview packages are required
+        id: scope
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          BASE_SHA: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          python3 - <<'PY' >>"$GITHUB_OUTPUT"
+          import os
+          import subprocess
+          import sys
+          from scripts.ci_plan import preview_push_builds_packages
+
+          event = os.environ["EVENT_NAME"]
+          branch = os.environ["REF_NAME"]
+          if event != "push" or branch == "preview":
+              build = True
+          else:
+              base = os.environ["BASE_SHA"]
+              head = os.environ["HEAD_SHA"]
+              if not base or set(base) == {"0"}:
+                  build = True
+              else:
+                  try:
+                      changed = subprocess.check_output(
+                          ["git", "diff", "--name-only", base, head], text=True
+                      ).splitlines()
+                      build = preview_push_builds_packages(branch, changed)
+                  except Exception as error:
+                      print(f"Could not diff {base}..{head}; building conservatively: {error}", file=sys.stderr)
+                      build = True
+          print("build=" + ("true" if build else "false"))
+          PY
+
   prepare:
     name: Validate Preview inputs
+    needs: scope
+    if: needs.scope.outputs.build == 'true'
     runs-on: ubuntu-22.04
     outputs:
       version: ${{ steps.metadata.outputs.version }}

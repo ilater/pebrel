@@ -7,7 +7,10 @@ import sys
 import tempfile
 import unittest
 
-from scripts.ci_plan import PLATFORMS, PlanError, _source_platforms, plan_matrices, preview_macos_matrix
+from scripts.ci_plan import (
+    PLATFORMS, PlanError, _source_platforms, plan_matrices, preview_macos_matrix,
+    preview_push_builds_packages,
+)
 
 SCRIPT = Path(__file__).resolve().parents[1] / "ci_plan.py"
 
@@ -141,6 +144,41 @@ class CiPlanCliTests(unittest.TestCase):
         self.assertEqual(preview_macos_matrix('workflow_dispatch'), [arm, intel])
         with self.assertRaises(PlanError):
             preview_macos_matrix('pull_request')
+
+    def test_preview_pushes_always_package_while_main_tracks_package_inputs(self) -> None:
+        for paths in (
+            [],
+            ["docs/readme.md"],
+            ["pebrel_app/src/ssh_session/auth.rs"],
+            ["architecture/notes/pebrel_app/sync/2026-12-28-gist-op-log-sync.md"],
+        ):
+            with self.subTest(paths=paths):
+                self.assertTrue(preview_push_builds_packages("preview", paths))
+                self.assertFalse(preview_push_builds_packages("main", paths))
+        for paths in (
+            ["Cargo.lock"],
+            ["pebrel_app/Cargo.toml"],
+            ["rust-toolchain.toml"],
+            ["pebrel_app/build.rs"],
+            ["pebrel_app/build/assets.rs"],
+            ["pebrel_app/res/icon.png"],
+            ["pebrel_app/windows/manifest.xml"],
+            ["assets/font.ttf"],
+            ["packaging/debian/control"],
+            ["scripts/package-linux.sh"],
+            ["scripts/build-windows.ps1"],
+            ["scripts/installer.iss"],
+            ["scripts/prepare-windows-runtime.ps1"],
+            ["scripts/preview_release.py"],
+            ["scripts/conformance/run.py"],
+            ["scripts/tests/test_preview_release.py"],
+            [".github/workflows/preview-packages.yml"],
+            ["docs/readme.md", "Cargo.toml"],
+        ):
+            with self.subTest(paths=paths):
+                self.assertTrue(preview_push_builds_packages("main", paths))
+        with self.assertRaises(PlanError):
+            preview_push_builds_packages("feature", ["Cargo.lock"])
 
     def test_release_cli_returns_the_complete_native_plan(self):
         with tempfile.TemporaryDirectory() as directory:
