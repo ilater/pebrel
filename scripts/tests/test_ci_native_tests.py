@@ -90,6 +90,9 @@ class NativeSuiteTests(unittest.TestCase):
         )
         self.assertIn("BRANCH_NAME: ${{ github.ref_name }}", workflow)
         self.assertIn("skip_args=(--skip-macos)", workflow)
+        # An empty macOS matrix skips the job; the aggregate must still run.
+        self.assertIn("needs.macos.result != 'failure'", workflow)
+        self.assertIn("needs.macos.result != 'cancelled'", workflow)
         self.assertIn("include: ${{ fromJSON(needs.prepare.outputs.macos_matrix) }}", workflow)
         self.assertIn('if [[ "$GITHUB_EVENT_NAME" == push ]]; then\n            notes_args=(--development-check)', workflow)
         self.assertNotIn('runner: macos-26-intel', workflow)

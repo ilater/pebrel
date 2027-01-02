@@ -573,6 +573,13 @@ jobs:
   aggregate:
     name: Compare native evidence and verify Preview packages
     needs: [prepare, linux, macos, windows]
+    # A skipped macOS matrix (preview pushes) must not block the aggregate.
+    if: >-
+      ${{
+        !cancelled() && needs.prepare.result == 'success' &&
+        needs.linux.result == 'success' && needs.windows.result == 'success' &&
+        needs.macos.result != 'failure' && needs.macos.result != 'cancelled'
+      }}
     runs-on: ubuntu-22.04
     env:
       PACKAGE_VERSION: ${{ needs.prepare.outputs.version }}
