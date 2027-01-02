@@ -141,7 +141,11 @@ class CiPlanCliTests(unittest.TestCase):
         arm = {'runner': 'macos-26', 'architecture': 'aarch64', 'native_architecture': 'arm64'}
         intel = {'runner': 'macos-26-intel', 'architecture': 'x86_64', 'native_architecture': 'x86_64'}
         self.assertEqual(preview_macos_matrix('push'), [arm])
-        self.assertEqual(preview_macos_matrix('workflow_dispatch'), [arm, intel])
+        self.assertEqual(preview_macos_matrix('push', 'main'), [arm])
+        # Preview pushes skip macOS: hosted macOS arm64 runners are capacity
+        # constrained and the development check tolerates missing macOS assets.
+        self.assertEqual(preview_macos_matrix('push', 'preview'), [])
+        self.assertEqual(preview_macos_matrix('workflow_dispatch', 'preview'), [arm, intel])
         with self.assertRaises(PlanError):
             preview_macos_matrix('pull_request')
 

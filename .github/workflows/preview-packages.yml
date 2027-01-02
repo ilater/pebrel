@@ -107,6 +107,7 @@ jobs:
         env:
           REQUESTED_PREVIEW_ID: ${{ inputs.preview_id }}
           PUBLIC_PREVIEW: ${{ github.event_name == 'workflow_dispatch' && inputs.publish == true }}
+          BRANCH_NAME: ${{ github.ref_name }}
         run: |
           version="$(python3 scripts/preview_release.py \
             --print-package-version pebrel_app/Cargo.toml)"
@@ -126,7 +127,7 @@ jobs:
           from scripts.preview_release import validate_labels
 
           validate_labels(os.environ["VERSION"], os.environ["PREVIEW_ID"])
-          macs = preview_macos_matrix(os.environ['GITHUB_EVENT_NAME'])
+          macs = preview_macos_matrix(os.environ['GITHUB_EVENT_NAME'], os.environ['BRANCH_NAME'])
           with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
               print('macos_matrix=' + json.dumps(macs, separators=(',', ':')), file=output)
           PY
@@ -598,12 +599,17 @@ jobs:
       - name: Validate exact package manifest and generate checksums
         env:
           PUBLIC_PREVIEW: ${{ github.event_name == 'workflow_dispatch' && inputs.publish == true }}
+          SKIP_MACOS: ${{ github.event_name == 'push' && github.ref_name == 'preview' }}
         run: |
           notes_args=(--write-notes release-dist/PREVIEW_NOTES.md)
           if [[ "$GITHUB_EVENT_NAME" == push ]]; then
             notes_args=(--development-check)
           elif [[ "$PUBLIC_PREVIEW" == true ]]; then
             notes_args+=(--use-reviewed-notes)
+          fi
+          skip_args=()
+          if [[ "$SKIP_MACOS" == true ]]; then
+            skip_args=(--skip-macos)
           fi
           python3 scripts/preview_release.py release-dist \
             --version "$PACKAGE_VERSION" \
@@ -612,7 +618,7 @@ jobs:
             --repository "$GITHUB_REPOSITORY" \
             --commit "$GITHUB_SHA" \
             --evidence-dir preview-evidence \
-            --macos-signing "$MACOS_SIGNING" "${notes_args[@]}"
+            --macos-signing "$MACOS_SIGNING" "${notes_args[@]}" "${skip_args[@]}"
 
       - name: Upload verified package set
         uses: actions/upload-artifact@v4

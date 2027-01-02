@@ -48,7 +48,7 @@ def verify_binary_freshness(binary: Path, repo: Path) -> None:
 
 
 def validate_evidence(directory: Path, commit: str, *, windows_arm64: bool = False,
-                      development: bool = False) -> None:
+                      development: bool = False, skip_macos: bool = False) -> None:
     root = str(Path(__file__).resolve().parents[1])
     if root not in sys.path:
         sys.path.insert(0, root)
@@ -57,7 +57,12 @@ def validate_evidence(directory: Path, commit: str, *, windows_arm64: bool = Fal
     golden = Path(__file__).resolve().parent / "conformance/golden"
     reports = []
     required_reports = dict(RUNTIME_REPORTS)
-    if development:
+    if skip_macos:
+        if not development:
+            raise ManifestError('macOS may only be skipped for non-publishing development checks')
+        del required_reports['macos-aarch64-report.json']
+        del required_reports['macos-x86_64-report.json']
+    elif development:
         if windows_arm64:
             raise ManifestError('stable evidence must include Intel macOS')
         del required_reports['macos-x86_64-report.json']
@@ -78,7 +83,7 @@ def validate_evidence(directory: Path, commit: str, *, windows_arm64: bool = Fal
     errors = compare_reports(reports, golden)
     if errors:
         raise ManifestError("cross-platform mismatch: " + "; ".join(errors))
-    for architecture in (('aarch64',) if development else ('aarch64', 'x86_64')):
+    for architecture in (() if skip_macos else (('aarch64',) if development else ('aarch64', 'x86_64'))):
         name = f"macos-{architecture}-launch.json"
         report = json.loads((directory / name).read_text(encoding="utf-8"))
         if (report.get("status") != "passed" or report.get("commit") != commit
@@ -218,10 +223,15 @@ def _check_magic(path: Path) -> None:
         raise ManifestError(f"DMG has no UDIF trailer: {path.name}")
 
 
-def validate_assets(directory: Path, version: str, preview_id: str, *, development: bool = False) -> list[Path]:
+def validate_assets(directory: Path, version: str, preview_id: str, *,
+                    development: bool = False, skip_macos: bool = False) -> list[Path]:
     expected = set(expected_asset_names(version, preview_id))
     if development:
         expected.remove(f'Pebrel-v{asset_version(version, preview_id)}-macos-x86_64.dmg')
+    if skip_macos:
+        if not development:
+            raise ManifestError('macOS may only be skipped for non-publishing development checks')
+        expected.remove(f'Pebrel-v{asset_version(version, preview_id)}-macos-aarch64.dmg')
     generated = {"SHA256SUMS", "PREVIEW_NOTES.md"}
     if not directory.is_dir():
         raise ManifestError(f"asset directory does not exist: {directory}")
@@ -364,7 +374,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--use-reviewed-notes", action="store_true")
     parser.add_argument("--evidence-dir", type=Path)
     parser.add_argument("--development-check", action="store_true",
-                        help="check a non-publishable main push without an Intel Mac package")
+                        help="check a non-publishable main or preview push")
+    parser.add_argument("--skip-macos", action="store_true",
+                        help="development check without macOS packages and evidence")
     parser.add_argument("--macos-signing", choices=("adhoc", "developer-id"), default="adhoc")
     parser.add_argument("--verify-release", type=Path)
     parser.add_argument("--tag-commit")
@@ -375,11 +387,19 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     try:
         if args.development_check and (
-            os.environ.get('GITHUB_EVENT_NAME') != 'push' or os.environ.get('GITHUB_REF') != 'refs/heads/main'
+            os.environ.get('GITHUB_EVENT_NAME') != 'push'
+            or os.environ.get('GITHUB_REF') not in ('refs/heads/main', 'refs/heads/preview')
             or not args.evidence_dir or args.write_notes or args.check_reviewed_notes
             or args.use_reviewed_notes or args.verify_release or args.print_package_version or args.check_binary
         ):
-            raise ManifestError('development checks require a non-publishing main push and native evidence')
+            raise ManifestError(
+                'development checks require a non-publishing main or preview push and native evidence'
+            )
+        if args.skip_macos and (
+            os.environ.get('GITHUB_EVENT_NAME') != 'push'
+            or os.environ.get('GITHUB_REF') != 'refs/heads/preview' or not args.development_check
+        ):
+            raise ManifestError('macOS may only be skipped on a non-publishing preview push')
         if args.print_package_version:
             print(read_cargo_package_version(args.print_package_version.resolve()))
             return 0
@@ -397,13 +417,14 @@ def main(argv: list[str] | None = None) -> int:
         if args.evidence_dir:
             if not args.commit:
                 raise ManifestError("--evidence-dir requires --commit")
-            validate_evidence(args.evidence_dir.resolve(), args.commit, development=args.development_check)
+            validate_evidence(args.evidence_dir.resolve(), args.commit, development=args.development_check,
+                              skip_macos=args.skip_macos)
         if args.directory is None or not args.version or not args.preview_id:
             raise ManifestError(
                 "asset validation requires directory, --version, and --preview-id"
             )
         assets = validate_assets(args.directory.resolve(), args.version, args.preview_id,
-                                 development=args.development_check)
+                                 development=args.development_check, skip_macos=args.skip_macos)
         if args.verify_release:
             if not args.commit or not args.tag_commit:
                 raise ManifestError("--verify-release requires --commit and --tag-commit")

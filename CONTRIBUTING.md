@@ -179,8 +179,9 @@ authoritative selector is [`scripts/ci_plan.py`](scripts/ci_plan.py).
 New commits cancel obsolete PR runs. Pull requests run tests and
 compile checks without building distribution packages. Package validation runs
 after every push to `preview`, after package-input changes reach `main`, or by explicit manual dispatch. Automatic
-Preview checks validate the development asset set without an Intel DMG and cannot
-publish. Manual Preview packaging retains both Mac architectures and all release
+Preview checks validate the development asset set; `main` pushes build without an Intel DMG,
+and `preview` pushes build Linux and Windows only (macOS may be skipped because of hosted
+runner capacity) and cannot publish. Manual Preview packaging retains both Mac architectures and all release
 evidence. A package job does not replace the native test suite. These triggers do not configure
 required status checks.
 

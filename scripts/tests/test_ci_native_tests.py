@@ -84,7 +84,12 @@ class NativeSuiteTests(unittest.TestCase):
         self.assertIn("preview_push_builds_packages", workflow)
         self.assertIn("needs: scope", workflow)
         self.assertIn("if: needs.scope.outputs.build == 'true'", workflow)
-        self.assertIn("preview_macos_matrix(os.environ['GITHUB_EVENT_NAME'])", workflow)
+        self.assertIn(
+            "preview_macos_matrix(os.environ['GITHUB_EVENT_NAME'], os.environ['BRANCH_NAME'])",
+            workflow,
+        )
+        self.assertIn("BRANCH_NAME: ${{ github.ref_name }}", workflow)
+        self.assertIn("skip_args=(--skip-macos)", workflow)
         self.assertIn("include: ${{ fromJSON(needs.prepare.outputs.macos_matrix) }}", workflow)
         self.assertIn('if [[ "$GITHUB_EVENT_NAME" == push ]]; then\n            notes_args=(--development-check)', workflow)
         self.assertNotIn('runner: macos-26-intel', workflow)

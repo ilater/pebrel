@@ -4,7 +4,8 @@
 
 Requested on 2026-12-25 and recorded as the current Preview workflow policy.
 Revised on 2026-12-31: every push to `preview` builds Preview packages, while
-`main` keeps its package-input filter.
+`main` keeps its package-input filter. Revised on 2027-01-02: `preview` pushes
+skip macOS packaging; `main` pushes and manual dispatch still build macOS.
 
 ## Context
 
@@ -52,6 +53,14 @@ notes. Update the CI contract tests and `CONTRIBUTING.md`.
 - Sharing one `paths` filter for `main` and `preview`: cheaper, but skips
   Preview artifacts for code-only `preview` commits, which the 2026-12-31
   request rejected.
+- Waiting for hosted macOS arm64 runners on `preview` pushes: two consecutive
+  runs failed with "The job was not acquired by Runner of type hosted even
+  after multiple attempts", blocking the aggregate job and all package
+  artifacts; the 2027-01-02 request is to keep `preview` packages flowing
+  without macOS.
+- Skipping macOS by weakening stable-release validation: `--skip-macos` is
+  rejected outside non-publishing development checks and outside `preview`
+  pushes, so `main` and published previews keep full macOS coverage.
 - Removing the `paths` filter for both branches: repeats expensive Linux/macOS
   builds on `main` when package inputs did not change; the scoped decision
   keeps `main` filtered.
@@ -65,19 +74,24 @@ notes. Update the CI contract tests and `CONTRIBUTING.md`.
 
 ## Consequences
 
-Every push to `preview` produces development Preview artifacts in Actions,
-validated by the same Linux, macOS and Windows conformance jobs as `main`,
+Every push to `preview` produces development Preview artifacts in Actions
 without creating public GitHub Releases; `main` still builds only when package
-inputs change. The `scope` job adds a short ubuntu job to every automatic run
+inputs change. `main` keeps the Linux, macOS and Windows conformance coverage;
+`preview` pushes validate Linux and Windows only, with `--skip-macos` in
+`preview_release.py` dropping macOS reports, LaunchServices smoke tests and
+DMGs from the development check. Manual dispatch still builds both macOS
+architectures. The `scope` job adds a short ubuntu job to every automatic run
 (and a skipped prepare on filtered `main` pushes). The concurrency group
 `preview-${{ github.ref }}` keeps `main` and `preview` runs independent.
 
 ## Validation
 
 `python -m unittest scripts.tests.test_ci_native_tests` covers the trigger
-contract and `scripts/tests/test_ci_plan.py` covers
-`preview_push_builds_packages` for preview-always and main-package-input cases.
-No live GitHub Actions run was executed in this workspace.
+contract, `scripts/tests/test_ci_plan.py` covers
+`preview_push_builds_packages` and the branch-aware macOS matrix, and
+`scripts/tests/test_preview_release.py` covers `--skip-macos` for evidence,
+assets and the preview-push-only CLI gate. No live GitHub Actions run was
+executed in this workspace.
 
 ## Supersedes
 
