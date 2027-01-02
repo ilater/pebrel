@@ -572,8 +572,13 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          ./scripts/package-release.ps1 -Version "$env:ASSET_VERSION" -PackageBrand Pebrel -OutputDirectory dist -TargetDirectory target -Force
-          ./scripts/build-installer.ps1 -Version "$env:ASSET_VERSION" -PackageBrand Pebrel -OutputDirectory dist -TargetDirectory target -Force
+          # Package with the crate version (the staged exe reports
+          # "Pebrel <crate version> (<commit>)"), then rename to the preview
+          # asset version, mirroring how the macOS script composes asset names.
+          ./scripts/package-release.ps1 -Version "$env:PACKAGE_VERSION" -PackageBrand Pebrel -OutputDirectory dist -TargetDirectory target -Force
+          ./scripts/build-installer.ps1 -Version "$env:PACKAGE_VERSION" -PackageBrand Pebrel -OutputDirectory dist -TargetDirectory target -Force
+          Rename-Item "dist/Pebrel-v$env:PACKAGE_VERSION-windows-x64.zip" "Pebrel-v$env:ASSET_VERSION-windows-x64.zip"
+          Rename-Item "dist/Pebrel-v$env:PACKAGE_VERSION-windows-x64-setup.exe" "Pebrel-v$env:ASSET_VERSION-windows-x64-setup.exe"
 
       - name: Upload Windows Preview packages
         if: ${{ always() && github.ref_name == 'release' }}
