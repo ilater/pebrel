@@ -123,16 +123,15 @@ def preview_push_builds_packages(branch: str, changed_paths: Sequence[str]) -> b
     )
 
 
-def preview_macos_matrix(event_name: str, branch: str = "") -> list[dict[str, str]]:
+def preview_macos_matrix(event_name: str) -> list[dict[str, str]]:
     """A manual Preview builds the complete release set, including Intel.
 
-    Preview-branch pushes skip macOS: hosted macOS arm64 runners are capacity
-    constrained, and Linux/Windows packages still validate for development use.
+    Preview-branch pushes skip the macOS job at the job level (a job-level `if`
+    registers `needs.macos.result == 'skipped'`, while an empty matrix would
+    remove the job from the needs context entirely).
     """
     if event_name not in {"push", "workflow_dispatch"}:
         raise PlanError(f"unsupported Preview event {event_name!r}")
-    if event_name == "push" and branch == "preview":
-        return []
     return [
         {"runner": p.runner, "architecture": p.macos_arch,
          "native_architecture": "arm64" if p.macos_arch == "aarch64" else p.macos_arch}

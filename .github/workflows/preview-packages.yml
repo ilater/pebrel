@@ -107,7 +107,6 @@ jobs:
         env:
           REQUESTED_PREVIEW_ID: ${{ inputs.preview_id }}
           PUBLIC_PREVIEW: ${{ github.event_name == 'workflow_dispatch' && inputs.publish == true }}
-          BRANCH_NAME: ${{ github.ref_name }}
         run: |
           version="$(python3 scripts/preview_release.py \
             --print-package-version pebrel_app/Cargo.toml)"
@@ -127,7 +126,7 @@ jobs:
           from scripts.preview_release import validate_labels
 
           validate_labels(os.environ["VERSION"], os.environ["PREVIEW_ID"])
-          macs = preview_macos_matrix(os.environ['GITHUB_EVENT_NAME'], os.environ['BRANCH_NAME'])
+          macs = preview_macos_matrix(os.environ['GITHUB_EVENT_NAME'])
           with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
               print('macos_matrix=' + json.dumps(macs, separators=(',', ':')), file=output)
           PY
@@ -352,6 +351,10 @@ jobs:
   macos:
     name: macOS ${{ matrix.architecture }} Preview
     needs: prepare
+    # Preview pushes skip macOS (hosted arm64 runner capacity). A job-level
+    # `if` reports needs.macos.result == 'skipped'; an empty matrix would drop
+    # the job from the needs context and silently skip the aggregate.
+    if: ${{ github.event_name != 'push' || github.ref_name != 'preview' }}
     timeout-minutes: 120
     strategy:
       fail-fast: false
@@ -573,12 +576,12 @@ jobs:
   aggregate:
     name: Compare native evidence and verify Preview packages
     needs: [prepare, linux, macos, windows]
-    # A skipped macOS matrix (preview pushes) must not block the aggregate.
+    # A job-level-skipped macOS (preview pushes) must not block the aggregate.
     if: >-
       ${{
         !cancelled() && needs.prepare.result == 'success' &&
         needs.linux.result == 'success' && needs.windows.result == 'success' &&
-        needs.macos.result != 'failure' && needs.macos.result != 'cancelled'
+        (needs.macos.result == 'success' || needs.macos.result == 'skipped')
       }}
     runs-on: ubuntu-22.04
     env:
