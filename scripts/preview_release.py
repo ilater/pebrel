@@ -224,7 +224,8 @@ def _check_magic(path: Path) -> None:
 
 
 def validate_assets(directory: Path, version: str, preview_id: str, *,
-                    development: bool = False, skip_macos: bool = False) -> list[Path]:
+                    development: bool = False, skip_macos: bool = False,
+                    include_windows: bool = False) -> list[Path]:
     expected = set(expected_asset_names(version, preview_id))
     if development:
         expected.remove(f'Pebrel-v{asset_version(version, preview_id)}-macos-x86_64.dmg')
@@ -232,6 +233,14 @@ def validate_assets(directory: Path, version: str, preview_id: str, *,
         if not development:
             raise ManifestError('macOS may only be skipped for non-publishing development checks')
         expected.remove(f'Pebrel-v{asset_version(version, preview_id)}-macos-aarch64.dmg')
+    if include_windows:
+        if not development:
+            raise ManifestError(
+                'Windows packages may only be added to non-publishing development checks'
+            )
+        release = asset_version(version, preview_id)
+        expected.add(f'Pebrel-v{release}-windows-x64.zip')
+        expected.add(f'Pebrel-v{release}-windows-x64-setup.exe')
     generated = {"SHA256SUMS", "PREVIEW_NOTES.md"}
     if not directory.is_dir():
         raise ManifestError(f"asset directory does not exist: {directory}")
@@ -377,6 +386,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                         help="check a non-publishable main or preview push")
     parser.add_argument("--skip-macos", action="store_true",
                         help="development check without macOS packages and evidence")
+    parser.add_argument("--include-windows", action="store_true",
+                        help="development check with Windows ZIP and installer assets")
     parser.add_argument("--macos-signing", choices=("adhoc", "developer-id"), default="adhoc")
     parser.add_argument("--verify-release", type=Path)
     parser.add_argument("--tag-commit")
@@ -397,9 +408,17 @@ def main(argv: list[str] | None = None) -> int:
             )
         if args.skip_macos and (
             os.environ.get('GITHUB_EVENT_NAME') != 'push'
-            or os.environ.get('GITHUB_REF') != 'refs/heads/preview' or not args.development_check
+            or os.environ.get('GITHUB_REF') not in ('refs/heads/preview', 'refs/heads/release')
+            or not args.development_check
         ):
-            raise ManifestError('macOS may only be skipped on a non-publishing preview push')
+            raise ManifestError(
+                'macOS may only be skipped on a non-publishing preview or release push'
+            )
+        if args.include_windows and (
+            os.environ.get('GITHUB_EVENT_NAME') != 'push'
+            or os.environ.get('GITHUB_REF') != 'refs/heads/release' or not args.development_check
+        ):
+            raise ManifestError('Windows packages may only be added on a non-publishing release push')
         if args.print_package_version:
             print(read_cargo_package_version(args.print_package_version.resolve()))
             return 0
@@ -424,7 +443,8 @@ def main(argv: list[str] | None = None) -> int:
                 "asset validation requires directory, --version, and --preview-id"
             )
         assets = validate_assets(args.directory.resolve(), args.version, args.preview_id,
-                                 development=args.development_check, skip_macos=args.skip_macos)
+                                 development=args.development_check, skip_macos=args.skip_macos,
+                                 include_windows=args.include_windows)
         if args.verify_release:
             if not args.commit or not args.tag_commit:
                 raise ManifestError("--verify-release requires --commit and --tag-commit")

@@ -74,12 +74,15 @@ notes. Update the CI contract tests and `CONTRIBUTING.md`.
 
 ## Consequences
 
-Every push to `preview` produces development Preview artifacts in Actions
+Every push to `preview` or `release` produces development Preview artifacts in Actions
 without creating public GitHub Releases; `main` still builds only when package
-inputs change. `main` keeps the Linux, macOS and Windows conformance coverage;
-`preview` pushes validate Linux and Windows only, with `--skip-macos` in
-`preview_release.py` dropping macOS reports, LaunchServices smoke tests and
-DMGs from the development check. Manual dispatch still builds both macOS
+inputs change. `main` keeps the Linux, macOS and Windows conformance coverage.
+`preview` and `release` pushes skip the macOS job via a job-level `if`, with
+`--skip-macos` in `preview_release.py` dropping macOS reports, LaunchServices
+smoke tests and DMGs from the development check. On `release` pushes the
+Windows job additionally runs `package-release.ps1` and `build-installer.ps1`,
+and `--include-windows` adds the Windows ZIP and setup executable to the
+verified manifest. Manual dispatch still builds both macOS
 architectures. The `scope` job adds a short ubuntu job to every automatic run
 (and a skipped prepare on filtered `main` pushes). The concurrency group
 `preview-${{ github.ref }}` keeps `main` and `preview` runs independent.
@@ -89,8 +92,9 @@ architectures. The `scope` job adds a short ubuntu job to every automatic run
 `python -m unittest scripts.tests.test_ci_native_tests` covers the trigger
 contract, `scripts/tests/test_ci_plan.py` covers
 `preview_push_builds_packages` and the branch-aware macOS matrix, and
-`scripts/tests/test_preview_release.py` covers `--skip-macos` for evidence,
-assets and the preview-push-only CLI gate. No live GitHub Actions run was
+`scripts/tests/test_preview_release.py` covers `--skip-macos` and
+`--include-windows` for evidence, assets and the preview/release-push-only CLI
+gates. No live GitHub Actions run was
 executed in this workspace.
 
 ## Supersedes

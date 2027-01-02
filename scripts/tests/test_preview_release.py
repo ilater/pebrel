@@ -211,7 +211,55 @@ class PreviewReleaseTests(unittest.TestCase):
             with patch.dict(os.environ, GITHUB_EVENT_NAME='push', GITHUB_REF='refs/heads/main'), patch('sys.stderr') as errors:
                 self.assertEqual(main([str(assets), '--version', '1.5.0', '--preview-id', '42', '--commit', 'a' * 40,
                                        '--evidence-dir', str(root), '--development-check', '--skip-macos']), 1)
-                self.assertIn('macOS may only be skipped on a non-publishing preview push',
+                self.assertIn('macOS may only be skipped on a non-publishing preview or release push',
+                              str(errors.write.call_args_list))
+
+    def test_release_push_adds_windows_zip_and_installer(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            common_path = Path(__file__).resolve().parents[1] / "conformance/golden/common.json"
+            required = json.loads(common_path.read_text(encoding="utf-8"))["required"]
+            report = {"schema_version": 1, "build": {"commit": "a" * 40}}
+            for path, value in required.items():
+                cursor = report
+                parts = path.split(".")
+                for part in parts[:-1]:
+                    cursor = cursor.setdefault(part, {})
+                cursor[parts[-1]] = value
+            report["cases"]["ssh_loop"] = {"status": "skipped", "reason": "no_interactive_ssh_automation"}
+            report["summary"].update(passed=9, skipped=1)
+            for filename, platform in RUNTIME_REPORTS.items():
+                if filename.startswith('macos-'):
+                    continue
+                report["platform"] = platform
+                (root / filename).write_text(json.dumps(report), encoding="utf-8")
+
+            assets = root / 'release'
+            assets.mkdir()
+            for name in expected_asset_names('1.5.0', '42'):
+                if '-macos-' not in name:
+                    write_fake_asset(assets / name)
+            for name in ('Pebrel-v1.5.0-preview.42-windows-x64.zip',
+                         'Pebrel-v1.5.0-preview.42-windows-x64-setup.exe'):
+                write_fake_asset(assets / name)
+            self.assertEqual(
+                len(validate_assets(assets, '1.5.0', '42', development=True, skip_macos=True,
+                                    include_windows=True)), 5
+            )
+            with self.assertRaisesRegex(ManifestError, 'windows-x64-setup'):
+                validate_assets(assets, '1.5.0', '42', development=True, skip_macos=True)
+
+            with patch.dict(os.environ, GITHUB_EVENT_NAME='push', GITHUB_REF='refs/heads/release'), patch('sys.stdout'):
+                result = main([str(assets), '--version', '1.5.0', '--preview-id', '42', '--commit', 'a' * 40,
+                               '--evidence-dir', str(root), '--development-check', '--skip-macos',
+                               '--include-windows', '--write-checksums', str(assets / 'SHA256SUMS')])
+            self.assertEqual(result, 0)
+            self.assertEqual(len((assets / 'SHA256SUMS').read_text().splitlines()), 5)
+            with patch.dict(os.environ, GITHUB_EVENT_NAME='push', GITHUB_REF='refs/heads/preview'), patch('sys.stderr') as errors:
+                self.assertEqual(main([str(assets), '--version', '1.5.0', '--preview-id', '42', '--commit', 'a' * 40,
+                                       '--evidence-dir', str(root), '--development-check', '--skip-macos',
+                                       '--include-windows']), 1)
+                self.assertIn('Windows packages may only be added on a non-publishing release push',
                               str(errors.write.call_args_list))
 
     def test_unexpected_asset_fails_closed(self) -> None:

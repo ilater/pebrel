@@ -154,6 +154,7 @@ class CiPlanCliTests(unittest.TestCase):
         ):
             with self.subTest(paths=paths):
                 self.assertTrue(preview_push_builds_packages("preview", paths))
+                self.assertTrue(preview_push_builds_packages("release", paths))
                 self.assertFalse(preview_push_builds_packages("main", paths))
         for paths in (
             ["Cargo.lock"],

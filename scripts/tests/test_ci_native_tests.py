@@ -77,7 +77,7 @@ class NativeSuiteTests(unittest.TestCase):
         self.assertEqual(triggers, {"push", "workflow_dispatch"})
         push = re.search(r"^  push:(.*?)(?=^  [a-z_]+:|\Z)", events, re.M | re.S)
         self.assertIsNotNone(push)
-        self.assertIn("branches: [main, preview]", push.group(1))
+        self.assertIn("branches: [main, preview, release]", push.group(1))
         # Path filters cannot vary by branch, so preview pushes always build and
         # the scope job decides whether a main push touches package inputs.
         self.assertNotIn("paths:", push.group(1))
@@ -88,7 +88,9 @@ class NativeSuiteTests(unittest.TestCase):
         self.assertIn("skip_args=(--skip-macos)", workflow)
         # Preview pushes skip the macOS job at the job level; the aggregate must
         # still run, and the stable aggregate must never ignore a real failure.
-        self.assertIn("if: ${{ github.event_name != 'push' || github.ref_name != 'preview' }}", workflow)
+        self.assertIn("if: ${{ github.event_name != 'push' || !(github.ref_name == 'preview' || github.ref_name == 'release') }}", workflow)
+        self.assertIn("INCLUDE_WINDOWS: ${{ github.event_name == 'push' && github.ref_name == 'release' }}", workflow)
+        self.assertIn("skip_args+=(--include-windows)", workflow)
         self.assertIn("needs.macos.result == 'success' || needs.macos.result == 'skipped'", workflow)
         self.assertNotIn("needs.macos.result != 'failure'", workflow)
         self.assertIn("include: ${{ fromJSON(needs.prepare.outputs.macos_matrix) }}", workflow)

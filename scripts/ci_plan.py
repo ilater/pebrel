@@ -111,8 +111,8 @@ def _preview_package_input(path: str, pattern: str) -> bool:
 
 
 def preview_push_builds_packages(branch: str, changed_paths: Sequence[str]) -> bool:
-    """Preview pushes always package; main only when package inputs change."""
-    if branch == "preview":
+    """Preview and release pushes always package; main tracks package inputs."""
+    if branch in ("preview", "release"):
         return True
     if branch != "main":
         raise PlanError(f"unsupported Preview push branch {branch!r}")

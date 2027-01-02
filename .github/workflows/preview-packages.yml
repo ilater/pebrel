@@ -6,9 +6,10 @@ run-name: >-
 on:
   # Pull requests use Full native tests; packages are built on main/preview or on request.
   push:
-    branches: [main, preview]
-    # Every preview push builds packages; main pushes only when package inputs
-    # change (decided by the `scope` job, because paths filters cannot vary by branch).
+    branches: [main, preview, release]
+    # Every preview/release push builds packages; main pushes only when package
+    # inputs change (decided by the `scope` job, because paths filters cannot
+    # vary by branch).
   workflow_dispatch:
     inputs:
       preview_id:
@@ -67,7 +68,7 @@ jobs:
 
           event = os.environ["EVENT_NAME"]
           branch = os.environ["REF_NAME"]
-          if event != "push" or branch == "preview":
+          if event != "push" or branch in ("preview", "release"):
               build = True
           else:
               base = os.environ["BASE_SHA"]
@@ -351,10 +352,10 @@ jobs:
   macos:
     name: macOS ${{ matrix.architecture }} Preview
     needs: prepare
-    # Preview pushes skip macOS (hosted arm64 runner capacity). A job-level
-    # `if` reports needs.macos.result == 'skipped'; an empty matrix would drop
-    # the job from the needs context and silently skip the aggregate.
-    if: ${{ github.event_name != 'push' || github.ref_name != 'preview' }}
+    # Preview/release pushes skip macOS (hosted arm64 runner capacity). A
+    # job-level `if` reports needs.macos.result == 'skipped'; an empty matrix
+    # would drop the job from the needs context and silently skip the aggregate.
+    if: ${{ github.event_name != 'push' || !(github.ref_name == 'preview' || github.ref_name == 'release') }}
     timeout-minutes: 120
     strategy:
       fail-fast: false
@@ -533,6 +534,8 @@ jobs:
     needs: prepare
     runs-on: windows-2022
     timeout-minutes: 120
+    env:
+      ASSET_VERSION: ${{ needs.prepare.outputs.asset_version }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -564,6 +567,26 @@ jobs:
         run: >-
           python scripts/conformance/windows_standard_user.py scripts/conformance/run.py --app target/release/pebrel.exe
           --platform windows-x86_64 --output dist/conformance/windows-report.json
+      - name: Package Windows ZIP and installer for the release branch
+        if: ${{ github.ref_name == 'release' }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          ./scripts/package-release.ps1 -Version "$env:ASSET_VERSION" -PackageBrand Pebrel -OutputDirectory dist -TargetDirectory target -Force
+          ./scripts/build-installer.ps1 -Version "$env:ASSET_VERSION" -PackageBrand Pebrel -OutputDirectory dist -TargetDirectory target -Force
+
+      - name: Upload Windows Preview packages
+        if: ${{ always() && github.ref_name == 'release' }}
+        uses: actions/upload-artifact@v4
+        with:
+          compression-level: 0
+          name: preview-package-windows-x86_64
+          path: |
+            dist/Pebrel-v${{ needs.prepare.outputs.asset_version }}-windows-x64.zip
+            dist/Pebrel-v${{ needs.prepare.outputs.asset_version }}-windows-x64-setup.exe
+          if-no-files-found: error
+          retention-days: 14
+
       - name: Upload Windows conformance evidence
         if: always()
         uses: actions/upload-artifact@v4
@@ -609,7 +632,8 @@ jobs:
       - name: Validate exact package manifest and generate checksums
         env:
           PUBLIC_PREVIEW: ${{ github.event_name == 'workflow_dispatch' && inputs.publish == true }}
-          SKIP_MACOS: ${{ github.event_name == 'push' && github.ref_name == 'preview' }}
+          SKIP_MACOS: ${{ github.event_name == 'push' && (github.ref_name == 'preview' || github.ref_name == 'release') }}
+          INCLUDE_WINDOWS: ${{ github.event_name == 'push' && github.ref_name == 'release' }}
         run: |
           notes_args=(--write-notes release-dist/PREVIEW_NOTES.md)
           if [[ "$GITHUB_EVENT_NAME" == push ]]; then
@@ -619,7 +643,10 @@ jobs:
           fi
           skip_args=()
           if [[ "$SKIP_MACOS" == true ]]; then
-            skip_args=(--skip-macos)
+            skip_args+=(--skip-macos)
+          fi
+          if [[ "$INCLUDE_WINDOWS" == true ]]; then
+            skip_args+=(--include-windows)
           fi
           python3 scripts/preview_release.py release-dist \
             --version "$PACKAGE_VERSION" \
