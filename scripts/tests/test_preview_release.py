@@ -164,7 +164,7 @@ class PreviewReleaseTests(unittest.TestCase):
                     os.environ, GITHUB_EVENT_NAME=event, GITHUB_REF=ref
                 ), patch('sys.stderr') as errors:
                     self.assertEqual(main(args + extra), 1)
-                    self.assertIn('non-publishing main or preview push', str(errors.write.call_args_list))
+                    self.assertIn('non-publishing main, preview, or release push', str(errors.write.call_args_list))
 
     def test_preview_push_can_skip_macos_for_development_checks(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -399,12 +399,14 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.development_check and (
             os.environ.get('GITHUB_EVENT_NAME') != 'push'
-            or os.environ.get('GITHUB_REF') not in ('refs/heads/main', 'refs/heads/preview')
+            or os.environ.get('GITHUB_REF')
+            not in ('refs/heads/main', 'refs/heads/preview', 'refs/heads/release')
             or not args.evidence_dir or args.write_notes or args.check_reviewed_notes
             or args.use_reviewed_notes or args.verify_release or args.print_package_version or args.check_binary
         ):
             raise ManifestError(
-                'development checks require a non-publishing main or preview push and native evidence'
+                'development checks require a non-publishing main, preview, or release push'
+                ' and native evidence'
             )
         if args.skip_macos and (
             os.environ.get('GITHUB_EVENT_NAME') != 'push'
